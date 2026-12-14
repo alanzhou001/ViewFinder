@@ -5,13 +5,24 @@ import Vision
 struct FrameSample {
     let time: TimeInterval
     let size: CGSize
-    let rect: CGRect?
+    var rect: CGRect?
     let lost: Bool
     let light: LumaMetrics
     let zebra: [CGRect]
     let thumbnail: CGImage?
+    var aperture: CGRect?
+    var intrinsics: FrameIntrinsics?
+    var reference: SubjectImage?
+    var observation: SubjectObservation?
+
+    func mapping(viewport: CGSize, mirrored: Bool) -> PreviewMapping? {
+        guard let aperture else { return nil }
+        return PreviewMapping(source: size, viewport: viewport, mirrored: mirrored, aperture: aperture)
+    }
+
     #if DEBUG
     var landscape: SceneCue? = nil
+    var sceneBinding: SceneRequest?
     #endif
 
     static var now: TimeInterval { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
@@ -72,22 +83,40 @@ struct TrackContinuity {
 
 /// One instance per subject and configuration, called only on CameraEngine's serial frame queue.
 final class FrameAnalyzer {
+    // The UI can revoke work, but only the frame queue mutates Vision state.
+    private let control = NSLock()
+    private var cancelled = false
+    func cancelSelection() { control.withLock { cancelled = true } }
+
     #if DEBUG
-    var sceneRequest: SceneRequest?
+    private var requested: SceneRequest?
+    private var bound: SceneRequest?
+    var sceneRequest: SceneRequest? {
+        get { control.withLock { requested } }
+        set { control.withLock { requested = newValue } }
+    }
     private var gate = SceneGate()
     #endif
     private let sequence = VNSequenceRequestHandler()
     private var tracking: VNTrackObjectRequest?
     private var continuity: TrackContinuity
     private let selected: Bool
+    private let photo: Bool
+    private let subjectTracker: SubjectTracker?
     private var lastFrame = -1.0, lastLight = -1.0, lastImage = -1.0
     private var cached = SignalMeter().metrics
     private var stripes: [CGRect] = []
     private lazy var context = CIContext(options: [.cacheIntermediates: false])
 
-    init(seed: CGPoint?, sampledAt: TimeInterval?) {
-        continuity = TrackContinuity(seed: seed, sampledAt: sampledAt)
-        selected = seed != nil
+    init(photo: Bool, selection: SubjectSelection?, reference: SubjectImage?, sampledAt: TimeInterval?,
+         allowRecovery: Bool = false) {
+        self.photo = photo
+        selected = selection != nil
+        if photo, let selection, let reference {
+            subjectTracker = SubjectTracker(selection, image: reference, allowRecovery: allowRecovery)
+        } else { subjectTracker = nil }
+        // The legacy seed tracker is retained only for the existing video flow.
+        continuity = TrackContinuity(seed: photo ? nil : selection?.center, sampledAt: sampledAt)
         if let box = continuity.rect {
             let request = VNTrackObjectRequest(detectedObjectObservation: .init(boundingBox: Self.flip(box)))
             request.trackingLevel = .fast
@@ -101,12 +130,24 @@ final class FrameAnalyzer {
 
     func analyze(_ sample: CMSampleBuffer, thumbnails: Bool, zebra: Bool) -> FrameSample? {
         let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-        guard time.isFinite, time - lastFrame >= (tracking == nil ? 0.09 : 0.045),
+        guard time.isFinite, time - lastFrame >= (tracking != nil || subjectTracker?.failed == false ? 0.045 : 0.09),
               FrameSample.now - time <= 0.2, let buffer = CMSampleBufferGetImageBuffer(sample),
               CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA else { return nil }
         lastFrame = time
         let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
         guard w > 0, h > 0 else { return nil }
+        let aperture = FrameIntrinsics.aperture(sample)
+        var reference: SubjectImage?
+        var observation: SubjectObservation?
+        if photo, let aperture {
+            reference = SubjectImage(buffer, time: time, aperture: aperture)
+        }
+        if control.withLock({ cancelled }) {
+            if subjectTracker?.failed == false { _ = subjectTracker?.expire() }
+            tracking = nil
+        } else if let subjectTracker {
+            observation = reference.map(subjectTracker.update) ?? subjectTracker.expire()
+        }
         if let tracking {
             do {
                 try sequence.perform([tracking], on: buffer)
@@ -138,18 +179,28 @@ final class FrameAnalyzer {
             lastLight = time
         }
         var thumbnail: CGImage?
-        if thumbnails, tracking != nil, time - lastImage >= 0.45 {
+        if thumbnails, tracking != nil || observation?.box != nil, time - lastImage >= 0.45 {
             let scale = min(1, 360 / CGFloat(max(w, h)))
             let image = CIImage(cvPixelBuffer: buffer).transformed(by: .init(scaleX: scale, y: scale))
             thumbnail = context.createCGImage(image, from: image.extent.integral)
             lastImage = time
         }
         var result = FrameSample(time: time, size: CGSize(width: w, height: h),
-                           rect: tracking == nil ? nil : continuity.rect, lost: selected && tracking == nil,
+                           rect: photo ? observation?.box : (tracking == nil ? nil : continuity.rect),
+                           lost: selected && (photo ? (observation?.lost ?? true) : tracking == nil),
                            light: cached, zebra: zebra ? stripes : [], thumbnail: thumbnail)
+        result.reference = reference
+        result.observation = observation
+        result.aperture = aperture
         #if DEBUG
-        if !selected, let sceneRequest {
-            result.landscape = gate.accept(sceneRequest.analyze(buffer), time: time)
+        let request = sceneRequest
+        if bound != request || aperture == nil {
+            gate = SceneGate()
+            bound = request
+        }
+        if let sceneRequest = request, let aperture {
+            result.sceneBinding = request
+            result.landscape = gate.accept(sceneRequest.analyze(buffer, aperture: aperture), time: time)
         }
         #endif
         return result

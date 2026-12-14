@@ -278,6 +278,7 @@ final class CameraEngine: @unchecked Sendable {
     }
 
     func enableFrames() {
+        refreshPhotoMetadata()
         state.canAnalyze = state.isRunning && state.photoDirectionMatchesPreview && !rotationPending
             && analysis.connection(with: .video)?.isActive == true
             && analysis.connection(with: .video)?.isEnabled == true

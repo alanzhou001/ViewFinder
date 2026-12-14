@@ -8,16 +8,16 @@ struct SceneRequest: Equatable {
     let viewport: CGSize
     let configuration: UInt64
 
-    func analyze(_ buffer: CVPixelBuffer) -> SceneCue? {
-        guard let plane = sample(buffer) else { return nil }
+    func analyze(_ buffer: CVPixelBuffer, aperture: CGRect? = nil) -> SceneCue? {
+        guard let plane = sample(buffer, aperture: aperture) else { return nil }
         let lines = SceneLines.detect(plane.data, width: plane.width, height: plane.height)
         return LandscapeGuide.evaluate(lines, aspect: viewport.width / viewport.height, goal: goal)
     }
 
-    private func sample(_ buffer: CVPixelBuffer) -> (data: [UInt8], width: Int, height: Int)? {
+    private func sample(_ buffer: CVPixelBuffer, aperture: CGRect? = nil) -> (data: [UInt8], width: Int, height: Int)? {
         let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
         guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
-              let mapping = PreviewMapping(source: .init(width: w, height: h), viewport: viewport, mirrored: false),
+              let mapping = PreviewMapping(source: .init(width: w, height: h), viewport: viewport, mirrored: false, aperture: aperture),
               mapping.drawn.width.isFinite, mapping.drawn.height.isFinite else { return nil }
         let width = Int((192 * (viewport.width / max(viewport.width, viewport.height))).rounded())
         let height = Int((192 * (viewport.height / max(viewport.width, viewport.height))).rounded())
@@ -25,16 +25,16 @@ struct SceneRequest: Equatable {
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
         let pitch = CVPixelBufferGetBytesPerRow(buffer)
-        func coordinates(_ count: Int, _ pixels: Int, _ draw: CGFloat, _ span: CGFloat) -> [(Int, Int)] {
-            let step = Double(pixels) * (span / draw) / Double(count)
-            let origin = max(0, (Double(pixels) - step * Double(count)) / 2)
+        func coordinates(_ count: Int, _ pixels: Int, _ offset: CGFloat, _ fraction: CGFloat) -> [(Int, Int)] {
+            let step = Double(pixels) * fraction / Double(count)
+            let origin = max(0, Double(pixels) * offset)
             return (0..<count).map { i in
                 let start = origin + Double(i) * step
                 return (min(pixels - 1, Int(start + step * 0.25)), min(pixels - 1, Int(start + step * 0.75)))
             }
         }
-        let columns = coordinates(width, w, mapping.drawn.width, viewport.width)
-        let rows = coordinates(height, h, mapping.drawn.height, viewport.height)
+        let columns = coordinates(width, w, mapping.visible.minX, mapping.visible.width)
+        let rows = coordinates(height, h, mapping.visible.minY, mapping.visible.height)
         func luma(_ row: UnsafePointer<UInt8>, _ x: Int) -> Int {
             let i = x * 4
             return 19 * Int(row[i]) + 183 * Int(row[i + 1]) + 54 * Int(row[i + 2])

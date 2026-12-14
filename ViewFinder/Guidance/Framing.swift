@@ -22,12 +22,24 @@ enum FramingTarget: String, CaseIterable, Identifiable, Codable {
 struct PreviewMapping {
     let drawn: CGRect
     let mirrored: Bool
+    let viewport: CGSize
+    /// Normalized region shown by resizeAspectFill, before preview mirroring.
+    let visible: CGRect
 
-    init?(source: CGSize, viewport: CGSize, mirrored: Bool) {
-        guard [source.width, source.height, viewport.width, viewport.height].allSatisfy({ $0 > 0 && $0.isFinite }) else { return nil }
-        let scale = max(viewport.width / source.width, viewport.height / source.height)
+    init?(source: CGSize, viewport: CGSize, mirrored: Bool, aperture: CGRect? = nil) {
+        let full = CGRect(origin: .zero, size: source)
+        let clean = aperture ?? full
+        guard [source.width, source.height, viewport.width, viewport.height,
+               clean.size.width, clean.size.height].allSatisfy({ $0 > 0 && $0.isFinite }),
+              full.contains(clean) else { return nil }
+        let scale = max(viewport.width / clean.width, viewport.height / clean.height)
         let w = source.width * scale, h = source.height * scale
-        drawn = CGRect(x: (viewport.width - w) / 2, y: (viewport.height - h) / 2, width: w, height: h)
+        guard w.isFinite, h.isFinite, w > 0, h > 0 else { return nil }
+        let x = clean.midX * scale - viewport.width / 2
+        let y = clean.midY * scale - viewport.height / 2
+        visible = CGRect(x: x / w, y: y / h, width: viewport.width / w, height: viewport.height / h)
+        drawn = CGRect(x: mirrored ? viewport.width + x - w : -x, y: -y, width: w, height: h)
+        self.viewport = viewport
         self.mirrored = mirrored
     }
 
@@ -36,10 +48,28 @@ struct PreviewMapping {
                 y: drawn.minY + point.y * drawn.height)
     }
 
+    func displayTarget(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: (mirrored ? 1 - point.x : point.x) * viewport.width, y: point.y * viewport.height)
+    }
+
     func source(_ point: CGPoint) -> CGPoint? {
-        guard drawn.contains(point) else { return nil }
+        guard CGRect(origin: .zero, size: viewport).contains(point) else { return nil }
         let x = (point.x - drawn.minX) / drawn.width
         return CGPoint(x: mirrored ? 1 - x : x, y: (point.y - drawn.minY) / drawn.height)
+    }
+
+    func composition(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: (point.x - visible.minX) / visible.width, y: (point.y - visible.minY) / visible.height)
+    }
+
+    func composition(_ box: CGRect) -> CGRect {
+        CGRect(origin: composition(box.origin), size: .init(width: box.width / visible.width,
+                                                           height: box.height / visible.height))
+    }
+
+    func sourceCrop(_ box: CGRect) -> CGRect {
+        CGRect(x: visible.minX + box.minX * visible.width, y: visible.minY + box.minY * visible.height,
+               width: box.width * visible.width, height: box.height * visible.height)
     }
 
     func display(_ rect: CGRect) -> CGRect {
@@ -55,17 +85,17 @@ struct FramingOption: Identifiable, Equatable {
     let crop: CGRect
     var id: FramingTarget { target }
 
-    static func options(for subject: CGRect) -> [Self] {
+    static func options(for subject: CGRect, anchor: CGPoint? = nil) -> [Self] {
         let frame = CGRect(x: 0, y: 0, width: 1, height: 1)
-        guard !subject.isEmpty, frame.contains(subject) else { return [] }
+        guard !subject.isEmpty, frame.contains(subject), anchor.map(subject.contains) ?? true else { return [] }
         return FramingTarget.allCases.compactMap { target in
-            let x = subject.midX, y = subject.midY
+            let x = anchor?.x ?? subject.midX, y = anchor?.y ?? subject.midY
             let width = min(0.8, x / target.x, (1 - x) / (1 - target.x), 2 * y, 2 * (1 - y))
             guard width >= 0.35 else { return nil }
             let crop = CGRect(x: x - target.x * width, y: y - width / 2, width: width, height: width)
             guard frame.insetBy(dx: -1e-8, dy: -1e-8).contains(crop), crop.contains(subject) else { return nil }
             return Self(target: target, crop: crop)
-        }.sorted { abs($0.target.x - subject.midX) < abs($1.target.x - subject.midX) }
+        }.sorted { abs($0.target.x - (anchor?.x ?? subject.midX)) < abs($1.target.x - (anchor?.x ?? subject.midX)) }
     }
 }
 
