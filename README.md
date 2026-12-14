@@ -2,7 +2,9 @@
 
 iPhone 摄影助手。用目标框和箭头引导构图，用空间门和镜头方向提示引导运镜。曝光、快门、调色和模型建议由摄影者掌控，原片不写入 HUD 或生成内容。
 
-**当前阶段 · 研究与工程准备**　已有部分 Swift 草稿，尚未形成可启动应用。Xcode 通用 iOS 构建在链接时缺少入口。设备和专业格式均待实拍验证。核心私有，本轮保留全部既有产品文件。
+**当前阶段 · M0 启动与权限验证**　用 Xcode 打开 [ViewFinder.xcodeproj](ViewFinder.xcodeproj)，选择 ViewFinder 方案和 iPhone 模拟器运行。首页可分别验证相机、麦克风、照片仅添加与运动活动授权，启动时不会自动请求权限。当前版本尚无预览、拍摄或录音。
+
+通用 iOS 未签名 Debug 和 Release 构建通过，模拟器 10 项测试通过。A01 仍需签名及[两类真机验证](docs/engineering/A01-device-check.md)。
 
 [查看本轮工作看板](docs/coordination/STATUS.md)　·　[GitHub Issues](https://github.com/alanzhou001/ViewFinder/issues)　·　[开发计划 V3](docs/ViewFinder-Plan-V3.md)　·　[41 项工程基线](docs/ViewFinder-Tasks-V3.csv)
 
@@ -25,7 +27,7 @@ iPhone 摄影助手。用目标框和箭头引导构图，用空间门和镜头�
 | --- | --- |
 | <img src="docs/design/framing.png" width="185" alt="偏心人像构图与转角提示" /> | <img src="docs/design/motion.png" width="510" alt="空间门引导走位，箭头指示镜头转向" /> |
 
-上图用于内部交互评审。示意角度、距离和路径不代表实测精度。应用界面尚未实现。
+上图用于内部交互评审。示意角度、距离和路径不代表实测精度。两种取景界面尚未接入。
 
 ## 权利与维护
 
