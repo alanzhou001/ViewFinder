@@ -56,4 +56,4 @@ flowchart TD
 
 ## 下一轮的验证范围
 
-先复核最新授权、[D-012 与本轮看板](STATUS.md)、工作树和私有仓库任务。暂停手机更新，等用户另行安排。恢复真机验证后按[主体点选与取景坐标](../engineering/B04-subject.md)和[风景与建筑试用说明](../engineering/B03-landscape.md)优先验证 18 Pro 的横屏照片、倍率与构图指引，并补齐 [A01 真机表](../engineering/A01-device-check.md)。视频运镜暂停，H001 仍限合成对照。研究组继续核对 R10 的分组与素材授权，未获授权时仅使用合成输入。
+先复核最新授权、[D-013 与本轮看板](STATUS.md)、工作树和私有仓库任务。0.3.0（5）已安装到 18 Pro。后续按[主体点选与取景坐标](../engineering/B04-subject.md)和[风景与建筑试用说明](../engineering/B03-landscape.md)优先验证 18 Pro 的横屏照片、倍率与构图指引，并补齐 [A01 真机表](../engineering/A01-device-check.md)。视频运镜暂停，H001 仍限合成对照。研究组继续核对 R10 的分组与素材授权，未获授权时仅使用合成输入。
