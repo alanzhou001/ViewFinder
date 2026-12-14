@@ -24,11 +24,15 @@
 
 ## 验证与下一步
 
+用户确认可更新后，在有线连接的 iPhone 18 Pro 上原位安装 03f1aa6 对应构建。安装前读到 0.1.0（2），安装后读到 0.2.0（3）。系统启动成功，3 秒后复核进程仍在运行。未拍摄、未查看或取回用户画面，尚无新机预览、照片回读或 HUD 实测结论。
+
 iOS 27.0 的 iPhone 18 Pro 模拟器全套 111 项通过。新增 24 项，含 9 项变焦与方向、7 项线段和 8 项场景及 HUD 测试。用原创水岸、楼体和街道灰度画面运行 BGRA 取样、线段识别与自动选择。六张横竖屏测试附件由 SwiftUI 渲染，检查的是叠层组件，未接实机相机。原横屏提示挡住楼顶，已移至顶栏并复查。Xcode iOS 27.2 SDK 的真机 Debug 构建签名验证和无签名 Release 构建均通过。现场验收仍待完成。
 
 在 Xcode 运行 ViewFinder 方案的 Test，查看 LandscapeGuideTests 的 testRenderedPhotoGuidanceInBothOrientations 附件。现场先验证左右横屏、锁竖屏横拍、倍率切换时的提示撤销、保存方向和原件无 HUD，再按 [R03 / R05](../research/R03-landscape-pilot.md) 核对水岸与栏杆、仰拍建筑及街道交叉线。仅在设备本地查看原片，记录成功、误报、漏报及撤销延迟。出现反向或误导提示立即退出试验。禁止把合成通过率当实拍准确率。
 
 ## 备选云端比较方案
+
+用户已有 DeepSeek 官方平台 API，首个可行性试验见 [E06 · 官方 Flash 合成取景比较](E06-deepseek.md)。该示例与 iOS 工程分开运行。
 
 此版未接入云端。建议只在摄影者主动比较已观察到的不同取景时，试用支持图像输入和结构化输出的 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)。模型 ID 为 `gpt-6.3-astra`，未验证具体项目权限、时延和成本。[视觉输入的局限](https://developers.openai.com/api/docs/guides/images-vision) 包括精细空间定位。场景判断可比较楼顶保留、前景层次和杂物，几何、纠偏、快门及参数锁始终留在手机上。
 
