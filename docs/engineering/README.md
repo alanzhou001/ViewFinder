@@ -1,6 +1,8 @@
 # ViewFinder 工程基线与接入顺序
 
-**首个阻塞项是 A01。** 2026 年 12 月 14 日本轮盘点开始时，项目有一个 iPhone 应用目标和七个 Swift 文件，缺少应用入口。主 Agent 使用 Xcode 27.2 对通用 iOS 设备执行未签名 Debug 构建，链接器报告缺少 `_main`。同次检查另有 CoreSimulator 版本提示，需在实际使用模拟器时单独核查。本页记录修复前的基线，后续通过与否以对应提交的构建结果和真机记录为准。
+**A01 已恢复启动，仍待真机验证。** [实现与复测记录](A01-device-check.md) 包含可复现命令、10 项 XCTest、已知限制和两类机型的检查表。
+
+**修复前的基线。** 2026 年 12 月 14 日本轮盘点开始时，项目有一个 iPhone 应用目标和七个 Swift 文件，缺少应用入口。主 Agent 使用 Xcode 27.2 对通用 iOS 设备执行未签名 Debug 构建，链接器报告缺少 `_main`。同次检查另有 CoreSimulator 版本提示，需在实际使用模拟器时单独核查。下表的前两行已按 A01 代码更新，既有七份源码未改。
 
 | 本轮要查的内容 | 入口 |
 | --- | --- |
@@ -11,12 +13,12 @@
 
 ## 1. 现有工程能复用什么
 
-以下结论来自文件检查。方法已写入源码只说明有可审阅的实现片段，完整应用和任何拍摄组合均未在此基线上通过。
+当前可启动[权限页](../../ViewFinder/UI/PermissionView.swift)。采集、引导与后期的既有实现尚未由入口调用，不能据此认定任何拍摄组合可用。
 
 | 可定位的文件 | 现状 | 下一项工作与风险 |
 | --- | --- | --- |
-| [Xcode 工程](../../ViewFinder.xcodeproj/project.pbxproj)、[共享 Scheme](../../ViewFinder.xcodeproj/xcshareddata/xcschemes/ViewFinder.xcscheme)、[编译配置](../../Config/App.xcconfig) | 单一 `ViewFinder` 应用目标，文件系统同步分组，部署设置为 iOS 17.0、Swift 5、iPhone，自动签名。Scheme 的测试列表为空 | A01 复核部署版本、签名和包名，补入口与应用资源，建立可发现的测试目标。新增源码要核对所属目标，避免测试文件进入应用。最低系统仍需实机复核 |
-| [权限与方向](../../Config/Info.plist) | 声明相机、麦克风、运动和相册添加用途。只声明竖屏，开启文件共享。初始化时 UI、图标和测试目录均无文件 | A01 验证分步授权、拒绝与恢复。A04 选择支持的界面方向，分别校验界面、预览、文件方向。D07 复核可见原件目录，避免将私有分析素材写入共享目录。若未来开放云端功能，先修订“只在设备上分析”的承诺并单独征得同意 |
+| [Xcode 工程](../../ViewFinder.xcodeproj/project.pbxproj)、[共享 Scheme](../../ViewFinder.xcodeproj/xcshareddata/xcschemes/ViewFinder.xcscheme)、[编译配置](../../Config/App.xcconfig) | [应用入口](../../ViewFinder/App/ViewFinderApp.swift) 与独立 `ViewFinderTests` 目标，部署设置为 iOS 17.0、Swift 5、iPhone，自动签名 | 核对开发团队、包名和设备安装。最低系统仍需实机复核 |
+| [权限与方向](../../Config/Info.plist) | 声明相机、麦克风、运动和相册添加用途。只声明竖屏，开启文件共享。[权限服务](../../ViewFinder/Permissions/SystemPermissionService.swift) 分别执行用户点选的检查 | A01 在真机验证拒绝、撤权与恢复。A04 选择支持的界面方向，分别校验界面、预览、文件方向。D07 复核可见原件目录，避免将私有分析素材写入共享目录。若未来开放云端功能，先修订“只在设备上分析”的承诺并单独征得同意 |
 | [CameraTypes.swift](../../ViewFinder/Capture/CameraTypes.swift) | 拍照和视频模式、格式、镜头、曝光范围与 `CameraState` | A02–A03 补会话与能力快照。格式枚举仅表示产品认识这些选项。B05、D03 将拍照辅助模式、参数写入许可、各参数的锁与设备状态分开 |
 | [MovieFormats.swift](../../ViewFinder/Capture/MovieFormats.swift) | 枚举部分像素采样格式、色彩、常见整数帧率和编码候选，提供配置函数 | A03、A07、D02 核对真实格式和输出。现有键会合并同规格候选，且仅选部分整数帧率，不能当成全设备完整能力表。保留底层格式差异与帧时长，切换失败回滚并重新读取 |
 | [CaptureWriter.swift](../../ViewFinder/Capture/CaptureWriter.swift) | 拍照与文件录制委托，原始数据写盘、关联附带资源并尝试入库 | A02 补请求方及委托持有。B09、D01、D06 补逐次请求标识、完整性校验、部分成功与重启恢复。现有成功或失败文本无法表达所有恢复状态 |
@@ -33,7 +35,7 @@ xcodebuild -project ViewFinder.xcodeproj -scheme ViewFinder \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
-能完成链接后，另行检查签名安装、冷启动、权限拒绝／恢复和测试用例数量。拿不到真机时保留待验证状态。仅列出 Scheme 或跑到零个测试都不能替代验收。
+签名安装、冷启动、权限拒绝与恢复按 [A01 真机表](A01-device-check.md) 另行核实。
 
 ## 2. 目标架构与读写权
 
@@ -55,7 +57,7 @@ flowchart TD
 
 | 目录或职责 | 允许操作 | 数据与并发边界 |
 | --- | --- | --- |
-| `ViewFinder/App`、`ViewFinder/UI`（拟建） | SwiftUI 管理页面与操作状态，UIKit 承载预览，HUD 消费只读快照 | 主线程更新界面。显示层只提交用户动作，不持有配置锁。监看 LUT、准星、箭头、虚拟门只在显示层合成 |
+| `ViewFinder/App`、`ViewFinder/UI` | SwiftUI 管理页面与操作状态，UIKit 承载预览，HUD 消费只读快照 | 主线程更新界面。显示层只提交用户动作，不持有配置锁。监看 LUT、准星、箭头、虚拟门只在显示层合成 |
 | `ViewFinder/Capture`（扩展） | 统一管理设备、配置、镜头切换和会话生命周期。基础采集走 AVFoundation，空间验证可切换 ARKit 来源 | 单一串行执行环境管理会话，不在主线程启动会话。配置期间不跨异步等待点。变更完成后重新核对输出和锁定项。一个物理镜头始终只有一个采集控制方 |
 | `ViewFinder/Storage`（拟建） | 由现有写入委托移交本次文件清单，处理入库、恢复和授权失败 | 写入按拍摄编号隔离。原件请求独立于质检队列，文件校验和入库不阻塞下一次快门。录制音视频共用可核对的时间基准 |
 | `ViewFinder/Perception`（拟建）、`ViewFinder/Guidance`（扩展） | 采集低分辨率分析副本，跟踪主体，测光，转换坐标，计算 HUD 动作、时机与参数建议 | 独立分析队列只留最新待处理观察，及时释放采集缓冲。仅在分析支路舍弃过时帧。超时撤下指令，绝不把延迟帧策略沿用到原片写入 |
