@@ -46,7 +46,7 @@ struct ExploreStrip: View {
                                             .clipShape(RoundedRectangle(cornerRadius: 10))
                                             .overlay {
                                                 RoundedRectangle(cornerRadius: 10)
-                                                    .strokeBorder(guide.target == card.id ? Color.mint : .white.opacity(0.25), lineWidth: 2)
+                                                    .strokeBorder(guide.destination == nil && guide.target == card.id ? Color.mint : .white.opacity(0.25), lineWidth: 2)
                                             }
                                     }.accessibilityLabel("选择" + card.id.rawValue)
                                     .simultaneousGesture(LongPressGesture().onEnded { _ in

@@ -78,6 +78,8 @@ extension CameraEngine {
             settings = AVCapturePhotoSettings(format: processed)
         }
         settings.maxPhotoDimensions = size.dimensions
+        // No depth request. Explicitly suppress depth embedding even if the output can supply it.
+        settings.embedsDepthDataInPhoto = false
         settings.photoQualityPrioritization = format.quality(exposureMode: device.exposureMode,
                                                               exposureLocked: state.exposureLocked)
         let id = UUID()

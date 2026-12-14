@@ -143,6 +143,7 @@ extension CameraEngine {
         state.configurationID = version
         state.isRunning = false
         state.canAnalyze = false
+        state.photoMetadata = PhotoMetadataStatus()
         state.errorMessage = nil
         state.statusMessage = nil
         state.movieProfiles = profiles
@@ -173,7 +174,20 @@ extension CameraEngine {
             resetHardwareParameters(device)
             device.unlockForConfiguration()
         }
+        // Only request metadata on the existing analysis connection, before startRunning.
+        // Never change stabilization, camera, dimensions or format to obtain it.
+        if state.mode == .photo, let link = analysis.connection(with: .video),
+           link.isCameraIntrinsicMatrixDeliverySupported {
+            link.isCameraIntrinsicMatrixDeliveryEnabled = true
+        }
         session.startRunning()
+        if (!session.isRunning || primary.connection(with: .video)?.isActive != true),
+           state.mode == .photo, let link = analysis.connection(with: .video),
+           link.isCameraIntrinsicMatrixDeliveryEnabled {
+            session.stopRunning()
+            link.isCameraIntrinsicMatrixDeliveryEnabled = false
+            session.startRunning()
+        }
         guard session.isRunning, primary.connection(with: .video)?.isActive == true else {
             session.stopRunning()
             throw CameraError("相机连接未激活，无法拍摄。")
@@ -194,6 +208,20 @@ extension CameraEngine {
         readParameters(device)
         try verifyRestoredLocks(requested)
         enableFrames()
+    }
+
+    func refreshPhotoMetadata() {
+        guard state.mode == .photo, state.isRunning, session.isRunning else {
+            state.photoMetadata = PhotoMetadataStatus()
+            return
+        }
+        let link = analysis.connection(with: .video)
+        state.photoMetadata = PhotoMetadataStatus(
+            intrinsicsSupported: link?.isCameraIntrinsicMatrixDeliverySupported == true,
+            intrinsicsEnabled: link?.isCameraIntrinsicMatrixDeliveryEnabled == true,
+            depthSupported: photo.isDepthDataDeliverySupported,
+            depthEnabled: photo.isDepthDataDeliveryEnabled
+        )
     }
 
     func verifyRestoredLocks(_ requested: CameraState) throws {

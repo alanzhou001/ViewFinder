@@ -41,15 +41,72 @@ final class GuideController {
     @ObservationIgnored private var permit: SuggestionPermit?
     @ObservationIgnored private var expiry: Task<Void, Never>?
 
+    enum Correction { case include, exclude }
+    var correction: Correction?
+
+    func selection(for point: CGPoint) -> SubjectSelection {
+        guard let seed = frame?.observation?.anchor, let correction else { return .tap(point) }
+        var positive: [CGPoint] = [], negative: [CGPoint] = []
+        if case let .refine(_, include, exclude) = frame?.observation?.prompts {
+            positive = include
+            negative = exclude
+        }
+        if correction == .include { positive.append(point) } else { negative.append(point) }
+        return .refine(seed: seed, include: positive, exclude: negative)
+    }
+
+    func updateViewport(_ state: CameraState) {
+        clearTiming()
+        cards = []
+        planner.cancel()
+        #if DEBUG
+        activeScene = sceneRequest(state)
+        activeAnalyzer?.sceneRequest = activeScene
+        #endif
+    }
+
+    var viewport = CGSize.zero
+    private(set) var destination: CGPoint?
+    private var selectedAt: TimeInterval?
+    var aim: CGPoint { destination ?? CGPoint(x: target.x, y: 0.5) }
+    var selecting: Bool { !subject.isEmpty && !tracking }
+    var hasSubject: Bool { !subject.isEmpty }
+    var targetName: String { destination == nil ? target.rawValue : "自定落点" }
+
+    func setDestination(_ point: CGPoint) {
+        guard tracking, !locked, mode != .quick,
+              CGRect(x: 0, y: 0, width: 1, height: 1).contains(point) else { return }
+        revoke()
+        planner.cancel()
+        destination = point
+        clearTiming()
+    }
+
+    func geometryReport(_ state: CameraState) -> String {
+        guard state.configurationID == version, let frame, frame.fresh(at: FrameSample.now),
+              let map = frame.mapping(viewport: viewport, mirrored: state.lens?.isFront == true) else {
+            return "暂无有效分析帧"
+        }
+        let visible = map.visible
+        let region = String(format: "可见区域 · 左 %.1f%% 上 %.1f%% 宽 %.1f%% 高 %.1f%%",
+                            visible.minX * 100, visible.minY * 100, visible.width * 100, visible.height * 100)
+        guard let data = frame.intrinsics,
+              data.isCurrent(state: state, sampleTime: frame.time, size: frame.size, now: FrameSample.now) else {
+            return region + "\n本帧无有效内参 · 仅二维取景"
+        }
+        let p = map.display(data.normalizedPrincipalPoint)
+        return region + "\n" + data.report + String(format: "\n预览主点 (%.1f, %.1f) pt", p.x, p.y)
+    }
+
     #if DEBUG
+    var allowRecovery = false
     var sceneGoal: SceneGoal?
     var preferSky = false
-    var viewport = CGSize.zero
     private var activeScene: SceneRequest?
 
     func offersScene(_ state: CameraState) -> Bool {
         enabled && mode != .quick && state.mode == .photo && state.lens?.isFront == false &&
-            state.canAnalyze && state.photoDirectionMatchesPreview && subject.isEmpty && !lost
+            state.canAnalyze && state.photoDirectionMatchesPreview
     }
 
     func sceneRequest(_ state: CameraState) -> SceneRequest? {
@@ -58,19 +115,22 @@ final class GuideController {
     }
 
     func sceneCue(_ state: CameraState) -> SceneCue? {
-        guard state.isRunning, let activeScene, activeScene == sceneRequest(state),
-              let frame, frame.fresh(at: FrameSample.now) else { return nil }
+        guard !lost, state.isRunning, let activeScene, activeScene == sceneRequest(state),
+              let frame, frame.sceneBinding == activeScene, frame.fresh(at: FrameSample.now) else { return nil }
         return frame.landscape
     }
     #endif
 
-    var tracking: Bool { enabled && frame?.rect != nil }
+    var tracking: Bool { enabled && !subject.isEmpty && frame?.rect != nil }
     var choices: [FramingOption] {
-        guard let rect = frame?.rect, enabled else { return [] }
-        return FramingOption.options(for: rect).filter { !rejected.contains($0.target) }
+        guard let frame, let rect = frame.rect, enabled,
+              let map = frame.mapping(viewport: viewport, mirrored: false) else { return [] }
+        return FramingOption.options(for: map.composition(rect), anchor: frame.observation?.anchor.map(map.composition))
+            .filter { !rejected.contains($0.target) }
+            .map { FramingOption(target: $0.target, crop: map.sourceCrop($0.crop)) }
     }
 
-    func reset(_ camera: CameraController, active: Bool, motionAllowed: Bool, seed: CGPoint? = nil, preserve: Bool = false) {
+    func reset(_ camera: CameraController, active: Bool, motionAllowed: Bool, selection: SubjectSelection? = nil, preserve: Bool = false) {
         revoke()
         epoch &+= 1
         let generation = epoch
@@ -79,15 +139,19 @@ final class GuideController {
             && frame?.fresh(at: FrameSample.now) == true
         // Switching monitoring tools must never seed a new tracker at a stale point.
         let prior = resuming && frame?.rect != nil ? activeAnalyzer : nil
+        let reference = frame?.reference
         let sampleTime = frame?.time
+        let selection = enabled && version == state.configurationID && state.canAnalyze && !state.isZooming
+            && frame?.fresh(at: FrameSample.now) == true ? selection : nil
+        if prior == nil { activeAnalyzer?.cancelSelection() }
         activeAnalyzer = nil
         #if DEBUG
-        activeScene = nil
+        if prior == nil { activeScene = nil }
         #endif
         version = state.configurationID
         if prior == nil {
             resetSubject()
-            choosingInitialTarget = mode != .quick && seed != nil
+            choosingInitialTarget = mode != .quick && selection != nil
         } else {
             planner.cancel()
             cards.removeAll()
@@ -123,8 +187,17 @@ final class GuideController {
             camera.setFrameHandler(nil)
             return
         }
-        if enabled, seed != nil, prior == nil { subject = UUID().uuidString }
-        let analyzer = prior ?? FrameAnalyzer(seed: enabled ? seed : nil, sampledAt: sampleTime)
+        if selection != nil, prior == nil {
+            subject = UUID().uuidString
+            selectedAt = sampleTime
+        }
+        #if DEBUG
+        let recovery = allowRecovery
+        #else
+        let recovery = false
+        #endif
+        let analyzer = prior ?? FrameAnalyzer(photo: enabled && state.mode == .photo, selection: selection,
+                                              reference: reference, sampledAt: sampleTime, allowRecovery: recovery)
         #if DEBUG
         if prior == nil {
             activeScene = sceneRequest(state)
@@ -134,7 +207,9 @@ final class GuideController {
         activeAnalyzer = analyzer
         let showCrops = mode == .explore, showZebra = zebra
         camera.setFrameHandler { [weak self, weak camera] sample, configuration in
-            guard configuration == state.configurationID, let observation = analyzer.analyze(sample, thumbnails: showCrops, zebra: showZebra) else { return }
+            guard configuration == state.configurationID, var result = analyzer.analyze(sample, thumbnails: showCrops, zebra: showZebra) else { return }
+            result.intrinsics = FrameIntrinsics.read(sample, state: state)
+            let observation = result
             DispatchQueue.main.async {
                 guard let self, let camera, self.epoch == generation, camera.state.isRunning,
                       camera.state.configurationID == configuration else { return }
@@ -145,6 +220,10 @@ final class GuideController {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
                 guard let self, generation == self.epoch else { return }
+                if let time = self.selectedAt, !SubjectIdentity.current(time, at: FrameSample.now) {
+                    self.resetSubject()
+                    self.lost = true
+                }
                 if let frame = self.frame, !frame.fresh(at: FrameSample.now) {
                     if !self.subject.isEmpty { self.lost = true; self.resetSubject() }
                     self.revoke()
@@ -161,6 +240,7 @@ final class GuideController {
     }
 
     private func resetSubject() {
+        activeAnalyzer?.cancelSelection()
         revoke()
         planner.cancel()
         subject = ""
@@ -170,7 +250,15 @@ final class GuideController {
         cards = []
         rejected = []
         target = .center
+        selectedAt = nil
+        destination = nil
+        correction = nil
+        choosingInitialTarget = false
         locked = false
+        clearTiming()
+    }
+
+    private func clearTiming() {
         timing = TimingGate()
         previousPulse = -1
         pulse = false
@@ -178,23 +266,43 @@ final class GuideController {
 
     private func receive(_ sample: FrameSample, state: CameraState) {
         guard sample.fresh(at: FrameSample.now), sample.time > (frame?.time ?? -1) else { return }
+        if let time = selectedAt, !SubjectIdentity.current(time, at: FrameSample.now) {
+            resetSubject()
+            lost = true
+        }
         if sample.lost, !subject.isEmpty { resetSubject(); lost = true }
         // After a gap an old tracker may emit a result. Never let it restore the old subject.
         if sample.rect != nil && subject.isEmpty {
-            frame = FrameSample(time: sample.time, size: sample.size, rect: nil, lost: true,
-                                light: sample.light, zebra: sample.zebra, thumbnail: nil)
+            var clean = sample
+            clean.rect = nil
+            clean.observation = nil
+            frame = clean
         } else { frame = sample }
         guard enabled else { return }
         let currentAdvice = state.isRecording ? nil : state.advice(for: sample)
         if advice != currentAdvice { revoke() }
         advice = currentAdvice
-        guard let rect = frame?.rect else { return }
+        guard let rect = frame?.rect, let map = sample.mapping(viewport: viewport, mirrored: false) else {
+            clearTiming()
+            if !cards.isEmpty { cards = [] }
+            if sample.observation?.recovering == true { revoke(); planner.cancel() }
+            return
+        }
+        selectedAt = nil
+        let anchor = map.composition(sample.observation?.anchor ?? CGPoint(x: rect.midX, y: rect.midY))
+        guard CGRect(x: 0, y: 0, width: 1, height: 1).contains(anchor) else {
+            resetSubject()
+            lost = true
+            frame?.rect = nil
+            frame?.observation = nil
+            return
+        }
         let candidates = choices
         if choosingInitialTarget {
             choosingInitialTarget = false
             if let best = candidates.first { target = best.target }
         }
-        let offset = CGPoint(x: rect.midX - target.x, y: rect.midY - 0.5)
+        let offset = CGPoint(x: anchor.x - aim.x, y: anchor.y - aim.y)
         if timing.observe(ms: Int(sample.time * 1000), offset: offset) { previousPulse = sample.time }
         pulse = sample.time - previousPulse < 0.16
         if let thumbnail = sample.thumbnail, mode == .explore {
@@ -231,6 +339,7 @@ final class GuideController {
     func toggleLock() {
         guard tracking else { return }
         revoke()
+        correction = nil
         locked.toggle()
         planner.cancel()
     }
@@ -240,9 +349,8 @@ final class GuideController {
         planner.cancel()
         revoke()
         target = id
-        timing = TimingGate()
-        pulse = false
-        previousPulse = -1
+        destination = nil
+        clearTiming()
     }
 
     func reject(_ id: FramingTarget) {

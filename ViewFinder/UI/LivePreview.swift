@@ -82,14 +82,54 @@ struct ViewfinderFeed: View {
     let guide: GuideController
     let grid: Bool
     let diagnostic: Bool
-    let select: (CGPoint) -> Void
+    let select: (SubjectSelection) -> Void
+    @State private var draft: SubjectDrag?
+
+    private struct SubjectDrag {
+        let task: UUID
+        let configuration: UInt64
+        let origin: CGPoint
+        var cursor: CGPoint
+        let movingAim: Bool
+        var region: CGRect {
+            CGRect(x: origin.x, y: origin.y, width: cursor.x - origin.x, height: cursor.y - origin.y).standardized
+        }
+    }
+
+    private func hold(_ phase: UIGestureRecognizer.State, _ point: CGPoint) {
+        let state = camera.state
+        guard guide.enabled, !guide.locked, !state.isZooming, state.canAnalyze, state.mode == .photo,
+              let frame = guide.frame, frame.fresh(at: FrameSample.now),
+              let map = frame.mapping(viewport: guide.viewport, mirrored: state.lens?.isFront == true),
+              let current = map.source(point) else { draft = nil; return }
+        switch phase {
+        case .began:
+            draft = SubjectDrag(task: guide.task, configuration: state.configurationID, origin: point,
+                                cursor: point, movingAim: guide.tracking && guide.mode != .quick)
+        case .changed, .ended:
+            guard var active = draft, active.task == guide.task, active.configuration == state.configurationID else {
+                draft = nil
+                return
+            }
+            active.cursor = point
+            draft = phase == .ended ? nil : active
+            if active.movingAim {
+                guide.setDestination(map.composition(current))
+            } else if phase == .ended, min(active.region.width, active.region.height) >= 18,
+                      let start = map.source(active.origin) {
+                select(.region(CGRect(x: start.x, y: start.y,
+                                      width: current.x - start.x, height: current.y - start.y).standardized))
+            }
+        default: draft = nil
+        }
+    }
 
     var body: some View {
         let state = camera.state
         let mirror = state.lens?.isFront == true
         GeometryReader { layout in
             let size = layout.size
-            let mapping = guide.frame.flatMap { PreviewMapping(source: $0.size, viewport: size, mirrored: mirror) }
+            let mapping = guide.frame?.mapping(viewport: size, mirrored: mirror)
             ZStack {
                 LivePreview(camera: camera, angle: state.rotationAngle, mirrored: mirror, active: state.isRunning)
                 #if DEBUG
@@ -121,9 +161,9 @@ struct ViewfinderFeed: View {
                             }
                             canvas.stroke(stripes, with: .color(.black.opacity(0.55)), lineWidth: 2)
                         }
-                        if guide.tracking, let subject = sample.rect {
+                        if state.mode == .video, guide.tracking, let subject = sample.rect {
                             let box = mapping.display(subject)
-                            let center = mapping.display(CGPoint(x: guide.target.x, y: 0.5))
+                            let center = mapping.displayTarget(guide.aim)
                             let corners = Path(roundedRect: box, cornerRadius: 8)
                             canvas.stroke(corners, with: .color(.black.opacity(0.4)), lineWidth: 4)
                             canvas.stroke(corners, with: .color(.white), lineWidth: 2)
@@ -142,9 +182,22 @@ struct ViewfinderFeed: View {
                 }
                 #if DEBUG
                 if guide.viewport == size, let cue = guide.sceneCue(state), !state.isZooming {
-                    LandscapeHUD(cue: cue, sky: guide.preferSky)
+                    LandscapeHUD(cue: cue, sky: guide.preferSky, edgesOnly: guide.hasSubject,
+                                 occlusion: guide.frame?.rect.flatMap { mapping?.display($0) })
+                        .opacity(guide.hasSubject ? 0.53 : 1)
                 }
                 #endif
+                if guide.viewport == size, state.mode == .photo, guide.tracking, !state.isZooming,
+                   let frame = guide.frame, frame.fresh(at: FrameSample.now),
+                   let mapping, let observation = frame.observation {
+                    SubjectHUD(mapping: mapping, observation: observation,
+                               aim: guide.mode == .quick ? nil : guide.aim, locked: guide.locked)
+                }
+                if let draft, draft.task == guide.task, draft.configuration == state.configurationID,
+                   !draft.movingAim, !state.isZooming {
+                    Path(draft.region).stroke(.white, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                        .shadow(radius: 2).allowsHitTesting(false)
+                }
                 if let roll = guide.roll, guide.level, state.photoDirectionMatchesPreview {
                     ZStack {
                         Capsule().fill(.black.opacity(0.45)).frame(width: 115, height: 4)
@@ -170,16 +223,17 @@ struct ViewfinderFeed: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
                     .accessibilityLabel("预览亮度直方图")
                 }
-                PhotoGestures(camera: camera) { point in
+                PhotoGestures(camera: camera, onTap: { point in
                     guard guide.enabled, !guide.locked, !camera.state.isZooming,
                           camera.state.canAnalyze, guide.frame?.fresh(at: FrameSample.now) == true,
-                          let source = mapping?.source(point) else { return }
-                    select(source)
-                }
+                          guide.viewport == size,
+                          let source = guide.frame?.mapping(viewport: size, mirrored: mirror)?.source(point) else { return }
+                    select(guide.selection(for: source))
+                }, onHold: state.mode == .photo && guide.enabled && !guide.locked ? hold : nil)
             }
         }.clipped()
-        #if DEBUG
         .onGeometryChange(for: CGSize.self) { $0.size } action: { guide.viewport = $0 }
-        #endif
+        .onChange(of: guide.task) { _, _ in draft = nil }
+        .onChange(of: guide.viewport) { _, _ in draft = nil }
     }
 }

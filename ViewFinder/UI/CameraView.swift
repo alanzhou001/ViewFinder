@@ -94,15 +94,18 @@ struct CameraView: View {
             guide.reset(camera, active: key.running, motionAllowed: key.motion, preserve: preserve)
         }
         #if DEBUG
+        .onChange(of: guide.allowRecovery) { _, _ in
+            guide.reset(camera, active: running, motionAllowed: motionAllowed)
+        }
         .onChange(of: guide.sceneGoal) { _, _ in
             guide.reset(camera, active: running, motionAllowed: motionAllowed)
         }
-        .onChange(of: guide.viewport) { _, _ in
-            if guide.sceneRequest(state) != nil {
-                guide.reset(camera, active: running, motionAllowed: motionAllowed)
+        #endif
+        .onChange(of: guide.viewport) { old, size in
+            if state.mode == .photo && size != old {
+                guide.updateViewport(state)
             }
         }
-        #endif
         .onChange(of: state.isRecording) { _, _ in guide.planner.cancel(); intentOpen = false; advice = nil }
         .onChange(of: state.statusMessage) { _, message in shownMessage = message }
         .task(id: shownMessage) {
@@ -170,7 +173,7 @@ struct CameraView: View {
                     FormatMenu(camera: camera)
                 }
                 #if DEBUG
-                if wide, guide.offersScene(state), let goal = guide.sceneGoal {
+                if wide, guide.offersScene(state), !guide.hasSubject, !guide.lost, let goal = guide.sceneGoal {
                     Spacer()
                     SceneHint(goal: goal, cue: guide.sceneCue(state), sky: $guide.preferSky)
                 }
@@ -194,11 +197,14 @@ struct CameraView: View {
                     else { Button("设置水平仪权限") { open(.permissions) }.disabled(state.isRecording) }
                     Toggle("允许确认后应用参数", isOn: $guide.canOfferSettings)
                     #if DEBUG
+                    if state.mode == .photo {
+                        Toggle("短遮挡重检实验", isOn: $guide.allowRecovery)
+                    }
                     Toggle("原片隔离测试色标", isOn: $diagnostic)
                     #endif
                     Divider()
                     Button("当前设备能力", systemImage: "list.bullet.rectangle") {
-                        report = state.capabilityReport + "\n\n" + camera.metricsReport + "\n本次进程端侧规划请求 \(guide.planner.requestCount) 次"
+                        report = state.capabilityReport + "\n" + guide.geometryReport(state) + "\n\n" + camera.metricsReport + "\n本次进程端侧规划请求 \(guide.planner.requestCount) 次"
                         open(.report)
                     }.disabled(state.isRecording)
                 }
@@ -219,7 +225,7 @@ struct CameraView: View {
     private func live(wide: Bool) -> some View {
         ZStack {
             let feed = ViewfinderFeed(camera: camera, guide: guide, grid: grid, diagnostic: diagnostic) { point in
-                guide.reset(camera, active: running, motionAllowed: motionAllowed, seed: point)
+                guide.reset(camera, active: running, motionAllowed: motionAllowed, selection: point)
             }
             if state.mode == .photo, let size = state.photoSize, size.width > 0, size.height > 0 {
                 let ratio = CGFloat(max(size.width, size.height)) / CGFloat(min(size.width, size.height))
@@ -238,7 +244,7 @@ struct CameraView: View {
                     } else if let shownMessage { notice(shownMessage) }
                     else if let review = guide.review.message, guide.enabled, !state.isRecording { notice(review) }
                     #if DEBUG
-                    if !wide, guide.offersScene(state), let goal = guide.sceneGoal {
+                    if !wide, guide.offersScene(state), !guide.hasSubject, !guide.lost, let goal = guide.sceneGoal {
                         SceneHint(goal: goal, cue: guide.sceneCue(state), sky: $guide.preferSky)
                     }
                     #endif
@@ -252,7 +258,9 @@ struct CameraView: View {
                             ExploreStrip(guide: guide, state: state, editing: $intentOpen, wide: wide)
                         }
                         #if DEBUG
-                        if guide.offersScene(state) && (!wide || guide.sceneGoal == nil) {
+                        if guide.hasSubject || guide.lost {
+                            hintBar
+                        } else if guide.offersScene(state) && (!wide || guide.sceneGoal == nil) {
                             HStack(spacing: 5) {
                                 SceneSelector(goal: $guide.sceneGoal)
                                 if guide.sceneGoal == nil { hintBar }
@@ -267,7 +275,7 @@ struct CameraView: View {
                 if wide {
                     zoomStrip(wide: true).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 5)
                     #if DEBUG
-                    if guide.offersScene(state), guide.sceneGoal != nil {
+                    if guide.offersScene(state), !guide.hasSubject, !guide.lost, guide.sceneGoal != nil {
                         SceneSelector(goal: $guide.sceneGoal, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 5)
                     }
@@ -315,9 +323,24 @@ struct CameraView: View {
                     ForEach(FramingTarget.allCases) { target in
                         Button(target.rawValue) { guide.select(target) }
                     }
+                    if state.mode == .photo {
+                        Divider()
+                        Button("左上交点") { guide.setDestination(.init(x: 1.0/3, y: 1.0/3)) }
+                        Button("右上交点") { guide.setDestination(.init(x: 2.0/3, y: 1.0/3)) }
+                        Button("左下交点") { guide.setDestination(.init(x: 1.0/3, y: 2.0/3)) }
+                        Button("右下交点") { guide.setDestination(.init(x: 2.0/3, y: 2.0/3)) }
+                        Divider()
+                        Button("补选主体细节") { guide.correction = .include }
+                        Button("排除多选区域") { guide.correction = .exclude }
+                    }
                 } label: {
-                    Label(guide.target.rawValue, systemImage: "scope")
+                    Label(guide.targetName, systemImage: "scope")
                 }.disabled(guide.locked)
+                if let correction = guide.correction {
+                    Button(correction == .include ? "点选补充处 · 取消" : "点选排除处 · 取消") { guide.correction = nil }
+                } else if state.mode == .photo && !guide.locked {
+                    Text("长按移落点").foregroundStyle(.cyan).lineLimit(1)
+                }
                 Button(guide.locked ? "解锁" : "固定", systemImage: guide.locked ? "lock.fill" : "lock.open") {
                     guide.toggleLock()
                 }.labelStyle(.iconOnly)
@@ -329,11 +352,13 @@ struct CameraView: View {
                     guide.reset(camera, active: running, motionAllowed: motionAllowed)
                 }
             } else if !state.isRecording {
-                if guide.lost {
-                    Button("跟踪中断 · 重置") {
+                if guide.selecting {
+                    Text(guide.frame?.observation?.recovering == true ? "正在重新确认主体" : "正在识别主体")
+                } else if guide.lost {
+                    Button(state.mode == .photo ? "未能确认 · 重选或长按框选" : "跟踪中断 · 重置") {
                         guide.reset(camera, active: running, motionAllowed: motionAllowed)
                     }
-                } else { Text("轻点主体") }
+                } else { Text(state.mode == .photo ? "点选或长按框选" : "轻点主体") }
             }
             if let cue = guide.advice, !state.isRecording && (!guide.tracking || guide.mode == .quick) {
                 Divider().frame(height: 15)
@@ -403,7 +428,7 @@ struct CameraView: View {
         guard running, state.mode == .photo, state.canCapture else { return }
         guide.revoke()
         camera.shutter(intent: CaptureIntent(task: guide.task, mode: guide.mode,
-                                             target: guide.tracking ? guide.target : nil,
+                                             target: guide.tracking && guide.destination == nil ? guide.target : nil,
                                              enabled: guide.enabled, locked: guide.locked))
         guide.planner.cancel()
         intentOpen = false

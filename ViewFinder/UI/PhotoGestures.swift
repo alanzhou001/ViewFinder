@@ -6,6 +6,7 @@ import UIKit
 struct PhotoGestures: UIViewRepresentable {
     let camera: CameraController
     let onTap: (CGPoint) -> Void
+    var onHold: ((UIGestureRecognizer.State, CGPoint) -> Void)?
 
     func makeUIView(context: Context) -> GestureSurface {
         GestureSurface(frame: .zero)
@@ -14,18 +15,23 @@ struct PhotoGestures: UIViewRepresentable {
     func updateUIView(_ view: GestureSurface, context: Context) {
         view.camera = camera
         view.onTap = onTap
+        view.onHold = onHold
+        view.hold.isEnabled = onHold != nil
         view.pinch.isEnabled = camera.state.zoomRange != nil
     }
 
     static func dismantleUIView(_ view: GestureSurface, coordinator: ()) {
         view.cancel()
         view.onTap = nil
+        view.onHold = nil
     }
 }
 
 final class GestureSurface: UIView {
     weak var camera: CameraController?
     var onTap: ((CGPoint) -> Void)?
+    var onHold: ((UIGestureRecognizer.State, CGPoint) -> Void)?
+    let hold = UILongPressGestureRecognizer()
     private var gesture: ZoomGesture?
     let pinch = UIPinchGestureRecognizer()
 
@@ -34,12 +40,21 @@ final class GestureSurface: UIView {
         isMultipleTouchEnabled = true
         pinch.addTarget(self, action: #selector(changeZoom(_:)))
         addGestureRecognizer(pinch)
+        hold.minimumPressDuration = 0.36
+        hold.numberOfTouchesRequired = 1
+        hold.addTarget(self, action: #selector(held(_:)))
+        addGestureRecognizer(hold)
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.require(toFail: pinch)
+        tap.require(toFail: hold)
         addGestureRecognizer(tap)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    @objc private func held(_ input: UILongPressGestureRecognizer) {
+        if gesture == nil { onHold?(input.state, input.location(in: self)) }
+    }
 
     @objc private func tapped(_ input: UITapGestureRecognizer) {
         if input.state == .ended, gesture == nil { onTap?(input.location(in: self)) }

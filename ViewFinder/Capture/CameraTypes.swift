@@ -77,8 +77,21 @@ struct PhotoSize: Identifiable, Hashable {
     }
 }
 
+/// Connection flags only. A specific frame or photo still has to supply its own valid attachment.
+struct PhotoMetadataStatus {
+    var intrinsicsSupported = false
+    var intrinsicsEnabled = false
+    var depthSupported = false
+    var depthEnabled = false
+}
+
 struct CameraState {
     var configurationID: UInt64 = 0
+    var photoMetadata = PhotoMetadataStatus()
+    var intrinsicsSupported: Bool { isRunning && mode == .photo && photoMetadata.intrinsicsSupported }
+    var intrinsicsEnabled: Bool { isRunning && mode == .photo && photoMetadata.intrinsicsEnabled }
+    var photoDepthSupported: Bool { isRunning && mode == .photo && photoMetadata.depthSupported }
+    var photoDepthEnabled: Bool { isRunning && mode == .photo && photoMetadata.depthEnabled }
     // Photo preview, analysis and output share a physical axis when it can be resolved.
     var photoLayout = PhotoLayout(degrees: 0)
     var hardwareZoom = HardwareZoomStatus()
@@ -165,6 +178,10 @@ struct CameraState {
             "存储 本机暂存 · 有仅添加授权时尝试存入相册"
         ]
         if mode == .photo {
+            if isRunning {
+                rows.append("分析帧内参 · 支持 \(intrinsicsSupported) · 交付开关 \(intrinsicsEnabled) · 逐帧核验")
+                rows.append("照片深度 · 支持 \(photoDepthSupported) · 输出开关 \(photoDepthEnabled) · 未请求写入")
+            }
             rows.append("预览 \(rotationAngle)° · 最近配置的成片方向 \(captureRotationAngle)°")
             rows.append("取景界面补偿 \(effectiveLayout.degrees)° · 相机控制变焦 \(hardwareZoom.isInstalled ? "已接入" : "未接入")")
             rows.append("显示 \(ZoomSource.label(displayZoomFactor)) · 当前镜头 \(ZoomSource.label(zoomFactor))")

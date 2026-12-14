@@ -6,10 +6,15 @@ import SwiftUI
 struct LandscapeHUD: View {
     let cue: SceneCue
     let sky: Bool
+    var edgesOnly = false
+    var occlusion: CGRect?
 
     var body: some View {
         Canvas { context, size in
             let w = size.width, h = size.height
+            if let occlusion, edgesOnly {
+                context.clip(to: Path(occlusion.insetBy(dx: -5, dy: -5)), options: .inverse)
+            }
             let cyan = Color(red: 0.21, green: 0.95, blue: 1)
             func screen(_ point: CGPoint) -> CGPoint { .init(x: point.x * w, y: point.y * h) }
             func stroke(_ path: Path, _ color: Color, _ width: CGFloat, _ dash: [CGFloat] = []) {
@@ -43,6 +48,7 @@ struct LandscapeHUD: View {
             }
             let anchor = screen(cue.anchor)
             for edge in cue.edges { line(screen(edge.a), screen(edge.b), .white) }
+            if edgesOnly { return }
             switch cue.feature {
             case .boundary, .intersection:
                 let boundary = cue.feature == .boundary
