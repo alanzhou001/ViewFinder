@@ -2,9 +2,11 @@
 
 iPhone 摄影助手。用目标框和箭头引导构图，用空间门和镜头方向提示引导运镜。曝光、快门、调色和模型建议由摄影者掌控，原片不写入 HUD 或生成内容。
 
-**当前开发版 · 0.3.0（5）**　[照片点选与二维构图](docs/engineering/B04-subject.md)支持选择主体细节、补选和排除、手动画框、拖动落点。相机可用时读取同帧内参。170 项模拟器测试通过，已在 iPhone 18 Pro 上原位更新并启动，实拍效果待核验。
+**当前开发版 · 0.3.1（6）**　[横屏照片取景](docs/engineering/B05-landscape-preview.md)改用半透明工具与可收起的参数栏，调节参数时保持取景尺寸。175 项模拟器测试通过，尚未更新真机。
 
-**上次真机版 · 风景与建筑拍照试验**　用 Xcode 打开 [ViewFinder.xcodeproj](ViewFinder.xcodeproj)，选择 ViewFinder 方案。开发构建在后摄「照片 → 引导 → 风景建筑」中试用水平边界、建筑透视与道路引导线。支持按设备能力点选倍率、连续捏合缩放、实体拍照键和相机控制滑动变焦。主测机为 iPhone 18 Pro，视频运镜暂停，云端仅评估方案。[0.2.1（4）使用说明与验证范围](docs/engineering/B03-landscape.md)
+**最近真机版 · 0.3.0（5）**　[照片点选与二维构图](docs/engineering/B04-subject.md)支持选择主体细节、补选和排除、手动画框、拖动落点。相机可用时读取同帧内参。170 项模拟器测试通过，已在 iPhone 18 Pro 上原位更新并启动，实拍效果待核验。
+
+**风景与建筑拍照试验**　用 Xcode 打开 [ViewFinder.xcodeproj](ViewFinder.xcodeproj)，选择 ViewFinder 方案。开发构建在后摄「照片 → 引导 → 风景建筑」中试用水平边界、建筑透视与道路引导线。支持按设备能力点选倍率、连续捏合缩放、实体拍照键和相机控制滑动变焦。主测机为 iPhone 18 Pro，视频运镜暂停，云端仅评估方案。[0.2.1（4）使用说明与验证范围](docs/engineering/B03-landscape.md)
 
 [0.1.0（2）试用说明和证据](docs/engineering/V3-pilot.md)　已在 iPhone 14 Pro 完成开发签名、安装、启动和覆盖更新，首个取景构建由使用者确认预览正常。模拟器 87 项测试通过。[两类真机](docs/engineering/A01-device-check.md)及原件、声音、路线和持续录制仍待验收。
 

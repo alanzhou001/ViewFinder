@@ -82,9 +82,31 @@ struct LandscapeHUD: View {
 struct SceneSelector: View {
     @Binding var goal: SceneGoal?
     var vertical = false
-    var body: some View {
+    var compact = false
+
+    @ViewBuilder var body: some View {
+        if compact { compactMenu } else { buttons }
+    }
+
+    private var compactMenu: some View {
+        Menu {
+            ForEach(SceneGoal.allCases) { option in
+                Button(option.rawValue) { goal = option }
+            }
+            Button("关闭风景建筑引导") { goal = nil }
+        } label: {
+            VStack(spacing: 2) {
+                Text(goal?.rawValue ?? "风景")
+                Image(systemName: "chevron.down").font(.caption)
+            }
+            .font(.footnote.bold()).frame(width: 66, height: 48)
+            .background(.black.opacity(0.65), in: Capsule())
+        }.tint(.cyan)
+    }
+
+    private var buttons: some View {
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
-        layout {
+        return layout {
             if let goal {
                 ForEach(SceneGoal.allCases) { item in
                     Button { self.goal = item } label: {

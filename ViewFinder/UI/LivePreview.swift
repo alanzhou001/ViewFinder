@@ -221,6 +221,9 @@ struct ViewfinderFeed: View {
                     }
                     .frame(width: 100, height: 48).padding(6).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
+                    .padding(.top, state.mode == .photo && size.width > size.height ? 48 : 0)
+                    .padding(.leading, state.mode == .photo && size.width > size.height ? 50 : 0)
+                    .allowsHitTesting(false)
                     .accessibilityLabel("预览亮度直方图")
                 }
                 PhotoGestures(camera: camera, onTap: { point in

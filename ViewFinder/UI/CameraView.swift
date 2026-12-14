@@ -27,6 +27,27 @@ struct CameraView: View {
     @State private var mutePrompt = false
     @State private var shownMessage: String?
 
+    init() {}
+
+    #if DEBUG
+    private var previewFeed: AnyView?
+    private var previewParameters: CameraControls.PreviewState?
+    init<Feed: View>(previewCamera: CameraController, guide: GuideController, feed: Feed,
+                     parameters: CameraControls.PreviewState = .row) {
+        previewFeed = AnyView(feed)
+        previewParameters = parameters
+        _camera = State(initialValue: previewCamera)
+        _guide = State(initialValue: guide)
+    }
+    #endif
+
+    private var landscapeParameters: CameraControls {
+        #if DEBUG
+        if let previewParameters { return CameraControls(previewCamera: camera, state: previewParameters) }
+        #endif
+        return CameraControls(camera: camera, floating: true)
+    }
+
     private var state: CameraState { camera.state }
     private var running: Bool { state.isRunning && phase == .active && page == nil && pendingPage == nil }
     private var motionAllowed: Bool { permissions.status(for: .motion) == .authorized }
@@ -41,29 +62,26 @@ struct CameraView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        if let previewFeed {
+            GeometryReader { proxy in
+                cameraContent(size: proxy.size, authorized: true, feed: previewFeed)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+            }
+        } else { captureScreen }
+        #else
+        captureScreen
+        #endif
+    }
+
+    private var captureScreen: some View {
         GeometryReader { proxy in
             let correction = state.effectiveLayout
             let size = correction.canvas(in: proxy.size)
-            let wide = size.width > size.height
-            VStack(spacing: 0) {
-                topBar(wide: wide)
-                if permissions.status(for: .camera) == .authorized {
-                    let axis = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-                    axis {
-                        VStack(spacing: 0) {
-                            live(wide: wide)
-                            if wide && state.isRunning { CameraControls(camera: camera) }
-                        }
-                        if state.isRunning || state.isRecording {
-                            controls(wide: wide)
-                        }
-                    }
-                } else { landing }
-                if !state.isRunning && !state.isRecording && !wide {
-                    Label("仅在本机处理", systemImage: "lock.shield")
-                        .font(.footnote).foregroundStyle(.secondary).padding(.bottom, 22)
-                }
-            }
+            cameraContent(size: size, authorized: permissions.status(for: .camera) == .authorized,
+                          feed: ViewfinderFeed(camera: camera, guide: guide, grid: grid, diagnostic: diagnostic) { point in
+                              guide.reset(camera, active: running, motionAllowed: motionAllowed, selection: point)
+                          })
             .frame(width: size.width, height: size.height)
             .rotationEffect(.degrees(Double(correction.degrees)))
             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
@@ -142,6 +160,31 @@ struct CameraView: View {
         }
     }
 
+    private func cameraContent<Feed: View>(size: CGSize, authorized: Bool, feed: Feed) -> some View {
+        let wide = size.width > size.height
+        let layout = authorized ? LandscapePhotoLayout(canvas: size, state: state) : nil
+        return VStack(spacing: 0) {
+            if layout == nil { topBar(wide: wide) }
+            if authorized {
+                let axis = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                axis {
+                    VStack(spacing: 0) {
+                        live(wide: wide, layout: layout, feed: feed)
+                        if wide && state.isRunning && layout == nil { CameraControls(camera: camera) }
+                    }
+                    if state.isRunning || state.isRecording {
+                        if let layout, layout.compact { compactControls.frame(width: layout.rail) }
+                        else { controls(wide: wide) }
+                    }
+                }
+            } else { landing }
+            if !state.isRunning && !state.isRecording && !wide {
+                Label("仅在本机处理", systemImage: "lock.shield")
+                    .font(.footnote).foregroundStyle(.secondary).padding(.bottom, 22)
+            }
+        }
+    }
+
     private var landing: some View {
         CameraLanding(status: permissions.status(for: .camera), error: state.errorMessage, locked: state.hasParameterLock,
                       openCamera: {
@@ -150,15 +193,17 @@ struct CameraView: View {
         }, openEditor: { open(.editor) })
     }
 
-    private func topBar(wide: Bool) -> some View {
-        HStack(spacing: 10) {
+    private func topBar(wide: Bool, floating: Bool = false) -> some View {
+        HStack(spacing: floating ? 5 : 10) {
             if state.isRunning || state.isRecording {
                 Button {
                     guide.enabled.toggle()
                     if !guide.enabled { guide.intent = ""; guide.planner.cancel() }
                 } label: {
                     Text("AI").font(.headline.bold()).foregroundStyle(guide.enabled ? Color.mint : .secondary)
-                        .frame(width: 42, height: 32).background(.white.opacity(0.09), in: Capsule())
+                        .frame(width: 42, height: 32)
+                        .background(floating ? Color.black.opacity(0.56) : .white.opacity(0.09), in: Capsule())
+                        .frame(minHeight: 44).contentShape(Rectangle())
                 }.accessibilityLabel(guide.enabled ? "关闭 AI 辅助" : "开启 AI 辅助")
                 Spacer()
                 if let date = state.recordingStarted {
@@ -172,16 +217,15 @@ struct CameraView: View {
                 } else {
                     FormatMenu(camera: camera)
                 }
-                #if DEBUG
-                if wide, guide.offersScene(state), !guide.hasSubject, !guide.lost, let goal = guide.sceneGoal {
-                    Spacer()
-                    SceneHint(goal: goal, cue: guide.sceneCue(state), sky: $guide.preferSky)
+                if floating && guide.enabled && state.canAnalyze {
+                    Spacer(minLength: 0)
+                    landscapeHint
                 }
-                #endif
                 Spacer()
                 Button { grid.toggle() } label: {
                     Image(systemName: "grid").foregroundStyle(grid ? Color.mint : .white)
-                        .frame(width: 40, height: 44)
+                        .frame(width: floating ? 44 : 40, height: 44)
+                        .background(.black.opacity(floating ? 0.56 : 0), in: Circle())
                 }.accessibilityLabel("三分网格")
             } else {
                 Label("ViewFinder", systemImage: "viewfinder").font(.title3.bold()).foregroundStyle(.white)
@@ -218,16 +262,37 @@ struct CameraView: View {
                 }
             } label: {
                 Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
+                    .background(.black.opacity(floating ? 0.56 : 0), in: Circle())
             }.accessibilityLabel("工具与设置")
-        }.tint(.white).padding(.horizontal, 16).frame(height: 48)
+        }.tint(.white).padding(.horizontal, floating ? 6 : 16).frame(height: 48)
     }
 
-    private func live(wide: Bool) -> some View {
-        ZStack {
-            let feed = ViewfinderFeed(camera: camera, guide: guide, grid: grid, diagnostic: diagnostic) { point in
-                guide.reset(camera, active: running, motionAllowed: motionAllowed, selection: point)
+    @ViewBuilder private var landscapeHint: some View {
+        #if DEBUG
+        if guide.offersScene(state), !guide.hasSubject, !guide.lost {
+            if let goal = guide.sceneGoal {
+                SceneHint(goal: goal, cue: guide.sceneCue(state), sky: $guide.preferSky)
+            } else {
+                HStack(spacing: 4) {
+                    SceneSelector(goal: $guide.sceneGoal)
+                    ViewThatFits(in: .horizontal) {
+                        hintBar.fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
             }
-            if state.mode == .photo, let size = state.photoSize, size.width > 0, size.height > 0 {
+        } else { hintBar }
+        #else
+        hintBar
+        #endif
+    }
+
+    private func live<Feed: View>(wide: Bool, layout: LandscapePhotoLayout?, feed: Feed) -> some View {
+        ZStack {
+            if let layout {
+                feed.frame(width: layout.preview.width, height: layout.preview.height)
+                    .position(x: layout.preview.midX, y: layout.preview.midY)
+            } else if state.mode == .photo, let size = state.photoSize, size.width > 0, size.height > 0 {
                 let ratio = CGFloat(max(size.width, size.height)) / CGFloat(min(size.width, size.height))
                 feed.aspectRatio(wide ? ratio : 1 / ratio, contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -237,6 +302,7 @@ struct CameraView: View {
                 if !state.isRecording { landing }
             } else {
                 VStack(spacing: 6) {
+                    if layout != nil { topBar(wide: true, floating: true) }
                     if let error = state.errorMessage {
                         notice(error, color: .orange)
                     } else if !state.photoDirectionMatchesPreview {
@@ -256,28 +322,41 @@ struct CameraView: View {
                         }
                         if guide.mode == .explore, guide.tracking, !state.isRecording {
                             ExploreStrip(guide: guide, state: state, editing: $intentOpen, wide: wide)
+                                .padding(.horizontal, layout == nil ? 0 : 64)
                         }
-                        #if DEBUG
-                        if guide.hasSubject || guide.lost {
+                        if layout == nil {
+                            #if DEBUG
+                            if guide.hasSubject || guide.lost {
+                                hintBar
+                            } else if guide.offersScene(state) && (!wide || guide.sceneGoal == nil) {
+                                HStack(spacing: 5) {
+                                    SceneSelector(goal: $guide.sceneGoal)
+                                    if guide.sceneGoal == nil { hintBar }
+                                }
+                            } else if !guide.offersScene(state) { hintBar }
+                            #else
                             hintBar
-                        } else if guide.offersScene(state) && (!wide || guide.sceneGoal == nil) {
-                            HStack(spacing: 5) {
-                                SceneSelector(goal: $guide.sceneGoal)
-                                if guide.sceneGoal == nil { hintBar }
-                            }
-                        } else if !guide.offersScene(state) { hintBar }
-                        #else
-                        hintBar
-                        #endif
+                            #endif
+                        }
                     }
                     if !wide { zoomStrip(wide: false) }
-                }.padding(8)
-                if wide {
-                    zoomStrip(wide: true).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 5)
+                    if layout != nil {
+                        landscapeParameters
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8)
+                    }
+                }
+                .padding(layout == nil ? 8 : 0)
+                .padding(.vertical, layout == nil ? 0 : 5)
+                if let layout {
+                    sideStrip(layout, width: 56, alignment: .leading) { compact in
+                        zoomStrip(wide: true, compact: compact)
+                    }
                     #if DEBUG
                     if guide.offersScene(state), !guide.hasSubject, !guide.lost, guide.sceneGoal != nil {
-                        SceneSelector(goal: $guide.sceneGoal, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 5)
+                        sideStrip(layout, width: 68, alignment: .trailing) { compact in
+                            SceneSelector(goal: $guide.sceneGoal, vertical: true, compact: compact)
+                        }
                     }
                     #endif
                 }
@@ -287,9 +366,23 @@ struct CameraView: View {
         .clipped()
     }
 
-    @ViewBuilder private func zoomStrip(wide: Bool) -> some View {
+    private func sideStrip<Content: View>(_ layout: LandscapePhotoLayout, width: CGFloat, alignment: Alignment,
+                                          @ViewBuilder content: (Bool) -> Content) -> some View {
+        let range = layout.sideRange
+        let height = range.upperBound - range.lowerBound
+        return ViewThatFits(in: .vertical) {
+            content(false).fixedSize()
+            content(true)
+        }
+        .frame(width: width, height: height)
+        .frame(maxWidth: .infinity, alignment: alignment)
+        .padding(.horizontal, 5)
+        .offset(y: range.lowerBound + height / 2 - layout.stage.height / 2)
+    }
+
+    @ViewBuilder private func zoomStrip(wide: Bool, compact: Bool = false) -> some View {
         if state.mode == .photo, !state.zoomOptions.isEmpty, !state.hardwareZoom.isFullscreen {
-            PhotoZoomStrip(camera: camera, wide: wide)
+            PhotoZoomStrip(camera: camera, wide: wide, compact: compact)
         }
     }
 
@@ -370,16 +463,43 @@ struct CameraView: View {
             .background(.black.opacity(0.62), in: Capsule())
     }
 
+    private var compactControls: some View {
+        VStack(spacing: 3) {
+            Menu {
+                ForEach(GuideMode.allCases) { mode in
+                    Button(mode.rawValue) { guide.mode = mode }
+                }
+            } label: {
+                Label(guide.mode.rawValue, systemImage: "chevron.down")
+                    .font(.subheadline.bold()).frame(minWidth: 76, minHeight: 44)
+            }.disabled(!guide.enabled)
+            gallery
+            Spacer(minLength: 0)
+            shutter
+            Spacer(minLength: 0)
+            lens
+            Menu {
+                ForEach(CameraMode.allCases) { mode in
+                    Button(mode.title) { if mode != state.mode { camera.setMode(mode) } }
+                }
+            } label: {
+                Label(state.mode.title, systemImage: "chevron.down")
+                    .font(.subheadline.bold()).frame(minWidth: 76, minHeight: 44)
+            }.tint(.yellow).disabled(state.isBusy)
+        }
+    }
+
     @ViewBuilder private func controls(wide: Bool) -> some View {
         if wide {
             VStack(spacing: 3) {
                 modes
+                    .frame(height: state.mode == .photo ? 90 : nil, alignment: .top)
                 Spacer(minLength: 0)
                 shutter
                 Spacer(minLength: 0)
                 HStack { gallery; lens }
                 cameraModes
-            }.frame(width: 161)
+            }.frame(width: LandscapePhotoLayout.regularRail)
         } else {
             VStack(spacing: 3) {
                 CameraControls(camera: camera)
