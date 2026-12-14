@@ -13,6 +13,17 @@ struct CameraLens: Identifiable, Hashable {
     let isFront: Bool
 }
 
+extension MovieProfile {
+    // Format indices belong to one physical device. Preserve every user-selected property.
+    func match(in profiles: [MovieProfile]) -> MovieProfile? {
+        if profiles.contains(self) { return self }
+        return profiles.first {
+            $0.width == width && $0.height == height && $0.frameDuration == frameDuration
+                && $0.color == color && $0.sampling == sampling && $0.pixelFormat == pixelFormat
+        }
+    }
+}
+
 enum PhotoFormat: String, CaseIterable, Identifiable {
     case heic, jpeg, raw, proRAW, rawHEIC, rawJPEG, proRAWHEIC, proRAWJPEG, liveHEIC, liveJPEG
     var id: String { rawValue }
@@ -41,6 +52,14 @@ enum PhotoFormat: String, CaseIterable, Identifiable {
     var isProRAW: Bool { self == .proRAW || self == .proRAWHEIC || self == .proRAWJPEG }
     var isLive: Bool { self == .liveHEIC || self == .liveJPEG }
     var hasRAW: Bool { self != .heic && self != .jpeg && !isLive }
+
+    func quality(exposureMode: AVCaptureDevice.ExposureMode, exposureLocked: Bool) -> AVCapturePhotoOutput.QualityPrioritization {
+        // Balanced fusion can override manual exposure in low light. Bayer always requires speed.
+        if exposureLocked || exposureMode == .custom || exposureMode == .locked || (hasRAW && !isProRAW) {
+            return .speed
+        }
+        return .balanced
+    }
 }
 
 struct PhotoSize: Identifiable, Hashable {
@@ -59,6 +78,9 @@ struct PhotoSize: Identifiable, Hashable {
 }
 
 struct CameraState {
+    var configurationID: UInt64 = 0
+    var rotationAngle: CGFloat = 90
+    var hasAudioInput = false
     var isRunning = false
     var permissionDenied = false
     var isBusy = false
@@ -88,7 +110,59 @@ struct CameraState {
     var apertureRange: ClosedRange<Double>?
     var evRange: ClosedRange<Double>?
     var isManual = false
+    var focusPosition: Double = 0
+    var whiteBalanceTemperature: Double = 0
+    var exposureLocked = false
+    var focusLocked = false
+    var whiteBalanceLocked = false
+    var supportsManualExposure = false
+    var supportsFocus = false
+    var supportsWhiteBalance = false
+    var hasParameterLock: Bool { exposureLocked || focusLocked || whiteBalanceLocked }
+    mutating func clearParameterLocks() {
+        exposureLocked = false
+        isManual = false
+        focusLocked = false
+        whiteBalanceLocked = false
+    }
+
+    func retainsLocks(of previous: CameraState) -> Bool {
+        (!previous.exposureLocked || (exposureLocked && iso == previous.iso && shutter == previous.shutter
+            && aperture == previous.aperture))
+            && (!previous.focusLocked || (focusLocked && focusPosition == previous.focusPosition))
+            && (!previous.whiteBalanceLocked || (whiteBalanceLocked && whiteBalanceTemperature == previous.whiteBalanceTemperature))
+    }
     var canCapture: Bool {
-        isRunning && !isBusy && (mode == .photo ? photoFormats.contains(photoFormat) : movieCodec != nil)
+        guard isRunning, !isBusy, !isRecording, !permissionDenied else { return false }
+        switch mode {
+        case .photo: return photoFormats.contains(photoFormat)
+        case .video:
+            guard let movieCodec, let movieProfile else { return false }
+            return (isMuted != hasAudioInput) && movieCodecs.contains(movieCodec)
+                && movieProfiles.contains(movieProfile)
+        }
+    }
+
+    // Leave out device identifiers and file paths. Only report active graph capabilities.
+    var capabilityReport: String {
+        var rows = [
+            "ViewFinder · 接口报告，未经实拍核验",
+            "镜头 \(lens?.title ?? "未连接") · 配置 \(configurationID) · \(mode.title)",
+            "会话 \(isRunning ? "运行" : "停止") · 分析 \(canAnalyze ? "已连接" : "未连接") · 旋转 \(Int(rotationAngle))°",
+            "光圈 ƒ/\(aperture) · ISO \(iso) · 快门 \(shutter) 秒 · EV \(ev)",
+            "曝光锁 \(exposureLocked) · 对焦锁 \(focusLocked) · 白平衡锁 \(whiteBalanceLocked)",
+            "存储 本机暂存 · 有仅添加授权时尝试存入相册"
+        ]
+        if mode == .photo {
+            rows.append("照片 \(photoFormats.map(\.title).joined(separator: "、"))")
+            rows.append("尺寸上限 \(photoSizes.map(\.id).joined(separator: "、"))")
+        } else {
+            rows.append("当前 \(movieProfile?.title ?? "未选择") · \(movieCodec?.title ?? "未选择")")
+            rows.append("音轨 \(isMuted ? "用户已静音" : hasAudioInput ? "已连接" : "不可用")")
+            rows.append("当前可选编码 \(movieCodecs.map(\.title).joined(separator: "、"))")
+        }
+        rows.append("视频输入候选（切换后需重新检查编码）")
+        rows += movieProfiles.map(\.title)
+        return rows.joined(separator: "\n")
     }
 }

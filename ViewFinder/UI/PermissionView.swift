@@ -44,7 +44,7 @@ struct PermissionView: View {
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
 
                 Label {
-                    Text("此版本仅在本机检查权限，不会拍摄、录音或上传数据。")
+                    Text("权限检查不会拍摄或录音。取景分析仅在本机进行。")
                 } icon: {
                     Image(systemName: "lock.shield")
                 }
@@ -166,7 +166,7 @@ private extension PermissionKind {
         case .camera: "用于取景、拍照和录制视频。"
         case .microphone: "用于录制视频时收音。"
         case .photoLibrary: "仅允许添加照片和视频，不读取相册。"
-        case .motion: "验证时短暂开启运动活动更新，不保存活动数据。"
+        case .motion: "用于水平仪和空间排练。验证时短暂开启活动更新，不保存活动历史。"
         }
     }
 }

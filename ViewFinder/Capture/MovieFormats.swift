@@ -16,7 +16,7 @@ enum MovieColor: String, CaseIterable, Identifiable {
         }
     }
 
-    fileprivate var colorSpace: AVCaptureColorSpace? {
+    var colorSpace: AVCaptureColorSpace? {
         switch self {
         case .standard: return .sRGB
         case .p3: return .P3_D65
@@ -69,17 +69,36 @@ struct MovieProfile: Identifiable, Hashable {
     let fps: Int
     let color: MovieColor
     let sampling: MovieSampling
+    let formatIndex: Int
+    let pixelFormat: OSType
+    let fractional: Bool
 
-    init(width: Int, height: Int, fps: Int, color: MovieColor, sampling: MovieSampling = .yuv420) {
+    var frameDuration: CMTime {
+        CMTime(value: fractional ? 1001 : 1, timescale: CMTimeScale(fps * (fractional ? 1000 : 1)))
+    }
+    var frameRate: Double { 1 / frameDuration.seconds }
+    var isBaseline: Bool {
+        width == 1920 && height == 1080 && fps == 30 && !fractional && color == .standard && sampling == .yuv420
+    }
+
+    init(width: Int, height: Int, fps: Int, color: MovieColor, sampling: MovieSampling = .yuv420,
+         formatIndex: Int = -1, pixelFormat: OSType = 0, fractional: Bool = false) {
         self.width = width
         self.height = height
         self.fps = fps
         self.color = color
         self.sampling = color == .raw ? .bayer : sampling
+        self.formatIndex = formatIndex
+        self.pixelFormat = pixelFormat
+        self.fractional = fractional
     }
 
-    var id: String { "\(width)x\(height)-\(fps)-\(color.rawValue)-\(sampling.rawValue)" }
-    var title: String { "\(width)×\(height) · \(fps) fps · \(color.title) · \(sampling.title)" }
+    var id: String { "\(formatIndex)-\(pixelFormat)-\(width)x\(height)-\(fps)-\(fractional)-\(color.rawValue)-\(sampling.rawValue)" }
+    var title: String {
+        let rate = fractional ? String(format: "%.3f", frameRate) : "\(fps)"
+        let subtype = String(decoding: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: pixelFormat >> $0) }, as: UTF8.self)
+        return "\(width)×\(height) · \(rate) fps · \(color.title) · \(sampling.title) · \(subtype) #\(formatIndex)"
+    }
 }
 
 struct MovieCodec: Identifiable, Hashable {
@@ -115,65 +134,55 @@ enum MovieFormats {
         }
     }
 
-    // Present common integer rates plus each format's top integer rate.
-    // Use the actual duration bounds when validating, including for 120/240 fps.
-    private static func rates(for format: AVCaptureDevice.Format) -> Set<Int> {
-        var result = Set<Int>()
-        for range in format.videoSupportedFrameRateRanges {
-            let candidates = [24, 25, 30, 48, 50, 60, 90, 100, 120, 180, 200, 240, Int(range.maxFrameRate)]
-            for fps in candidates where fps > 0 {
-                let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
-                if range.minFrameDuration <= duration && duration <= range.maxFrameDuration {
-                    result.insert(fps)
-                }
-            }
-        }
-        return result
-    }
-
-    private static func candidates(for device: AVCaptureDevice) -> [MovieProfile: AVCaptureDevice.Format] {
-        var result: [MovieProfile: AVCaptureDevice.Format] = [:]
-        for format in device.formats {
+    static func profiles(for device: AVCaptureDevice) -> [MovieProfile] {
+        var result = [MovieProfile]()
+        for (index, format) in device.formats.enumerated() {
             guard format.mediaType == .video,
                   !format.unsupportedCaptureOutputClasses.contains(where: { $0 == AVCaptureMovieFileOutput.self }),
-                  let sampling = MovieSampling(pixelFormat: format.formatDescription.mediaSubType.rawValue)
+                  let sampling = MovieSampling(pixelFormat: format.formatDescription.mediaSubType.rawValue),
+                  sampling != .bayer
             else { continue }
             let size = format.formatDescription.dimensions
-            let colors: [MovieColor] = sampling == .bayer ? [.raw] : MovieColor.allCases.filter {
+            let colors = MovieColor.allCases.filter {
                 guard let space = $0.colorSpace else { return false }
                 return format.supportedColorSpaces.contains(space)
             }
-            for fps in rates(for: format) {
-                for color in colors {
-                    let profile = MovieProfile(width: Int(size.width), height: Int(size.height),
-                                               fps: fps, color: color, sampling: sampling)
-                    // Avoid sacrificing resolution to pixel binning if there is an equivalent format.
-                    if result[profile] == nil || (result[profile]?.isVideoBinned == true && !format.isVideoBinned) {
-                        result[profile] = format
+            let ranges = format.videoSupportedFrameRateRanges
+            let rates = Set([24, 25, 30, 48, 50, 60, 90, 100, 120, 180, 200, 240] + ranges.map { Int($0.maxFrameRate.rounded()) })
+            for fps in rates where fps > 0 {
+                for fractional in [false, true] where !fractional || [24, 30, 60, 120].contains(fps) {
+                    for color in colors {
+                        let profile = MovieProfile(width: Int(size.width), height: Int(size.height),
+                                                   fps: fps, color: color, sampling: sampling, formatIndex: index,
+                                                   pixelFormat: format.formatDescription.mediaSubType.rawValue, fractional: fractional)
+                        #if !DEBUG
+                        guard profile.isBaseline else { continue }
+                        #endif
+                        guard ranges.contains(where: { $0.minFrameDuration <= profile.frameDuration && profile.frameDuration <= $0.maxFrameDuration }) else { continue }
+                        result.append(profile)
                     }
                 }
             }
         }
-        return result
-    }
-
-    static func profiles(for device: AVCaptureDevice) -> [MovieProfile] {
         let colors = MovieColor.allCases.map(\.rawValue)
-        return candidates(for: device).keys.sorted { a, b in
+        return result.sorted { a, b in
             if a.color != b.color {
                 return (colors.firstIndex(of: a.color.rawValue) ?? 0) < (colors.firstIndex(of: b.color.rawValue) ?? 0)
             }
             if a.sampling != b.sampling { return a.sampling.rawValue < b.sampling.rawValue }
             if a.width != b.width { return a.width > b.width }
             if a.height != b.height { return a.height > b.height }
-            return a.fps < b.fps
+            if a.frameRate != b.frameRate { return a.frameRate < b.frameRate }
+            return a.formatIndex < b.formatIndex
         }
     }
 
     /// The caller sets the session to .inputPriority, disables automatic wide color
     /// and brackets this call in beginConfiguration/commitConfiguration.
     static func configure(_ profile: MovieProfile, device: AVCaptureDevice) throws {
-        guard let format = candidates(for: device)[profile] else { throw Failure.unsupportedProfile }
+        guard device.formats.indices.contains(profile.formatIndex),
+              profiles(for: device).contains(profile) else { throw Failure.unsupportedProfile }
+        let format = device.formats[profile.formatIndex]
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = format
@@ -181,9 +190,17 @@ enum MovieFormats {
         if #available(iOS 18.0, *), device.isAutoVideoFrameRateEnabled {
             device.isAutoVideoFrameRateEnabled = false
         }
-        let duration = CMTime(value: 1, timescale: CMTimeScale(profile.fps))
+        let duration = profile.frameDuration
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
+    }
+
+    static func matches(_ profile: MovieProfile, device: AVCaptureDevice) -> Bool {
+        device.formats.indices.contains(profile.formatIndex)
+            && device.activeFormat == device.formats[profile.formatIndex]
+            && device.activeColorSpace == profile.color.colorSpace
+            && device.activeVideoMinFrameDuration == profile.frameDuration
+            && device.activeVideoMaxFrameDuration == profile.frameDuration
     }
 
     /// Only query this after the new capture graph has been committed.
@@ -197,6 +214,9 @@ enum MovieFormats {
         let isBayer = sourceType == kCVPixelFormatType_96VersatileBayerPacked12
         let isSDR = [.sRGB, AVCaptureColorSpace.P3_D65].contains(device.activeColorSpace)
         return output.availableVideoCodecTypes.compactMap { type in
+            #if !DEBUG
+            guard type == .hevc || type == .h264 else { return nil }
+            #endif
             if #available(iOS 26.0, *) {
                 let rawCodec = type == .proResRAW || type == .proResRAWHQ
                 guard isBayer == rawCodec else { return nil }
@@ -211,5 +231,7 @@ enum MovieFormats {
         guard !output.isRecording, let connection = output.connection(with: .video),
               codecs(for: output).contains(codec) else { throw Failure.unsupportedCodec }
         output.setOutputSettings([AVVideoCodecKey: codec.type.rawValue], for: connection)
+        guard output.outputSettings(for: connection)[AVVideoCodecKey] as? String == codec.type.rawValue
+        else { throw Failure.unsupportedCodec }
     }
 }

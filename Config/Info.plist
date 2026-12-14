@@ -14,7 +14,7 @@
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSCameraUsageDescription</key><string>用于取景、拍照和录制视频。开启辅助后，画面只在设备上分析。</string>
     <key>NSMicrophoneUsageDescription</key><string>为视频或实况照片录制现场声音。</string>
-    <key>NSMotionUsageDescription</key><string>仅在你点按验证时短暂开启运动活动更新，检查运动与健身权限，不保存活动数据。</string>
+    <key>NSMotionUsageDescription</key><string>检查运动与健身权限，为水平仪和空间排练提供设备运动信息，不保存活动历史。</string>
     <key>NSPhotoLibraryAddUsageDescription</key><string>保存拍摄的原片和你主动导出的调色副本。</string>
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
     <key>UIFileSharingEnabled</key><true/>
@@ -22,7 +22,11 @@
     <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key>
-    <array><string>UIInterfaceOrientationPortrait</string></array>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
     <key>UIUserInterfaceStyle</key><string>Dark</string>
     <key>UIRequiresFullScreen</key><true/>
 </dict>

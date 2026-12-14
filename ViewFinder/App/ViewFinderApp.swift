@@ -4,7 +4,7 @@ import SwiftUI
 struct ViewFinderApp: App {
     var body: some Scene {
         WindowGroup {
-            PermissionView()
+            CameraView()
         }
     }
 }

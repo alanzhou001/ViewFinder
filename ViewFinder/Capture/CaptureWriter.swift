@@ -1,5 +1,4 @@
 import AVFoundation
-import Photos
 
 struct CameraError: LocalizedError {
     let message: String
@@ -7,107 +6,117 @@ struct CameraError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// A fresh delegate per shutter press. The original DNG, JPEG, HEIC or MOV
-/// bytes never pass through the guidance or grading pipelines.
+/// One delegate, ticket and serial queue per shutter. The camera's encoded bytes
+/// go directly to the staging directory. Only a decoded copy reaches analysis.
 final class CaptureWriter: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate {
-    private let baseURL: URL
-    private let format: PhotoFormat?
+    private let queue = DispatchQueue(label: "dev.viewfinder.original", qos: .userInitiated)
+    private let store: OriginalStore
+    private let ticket: OriginalTicket
+    private let staged: () -> Void
     private let started: () -> Void
     private let finished: (Result<String, Error>) -> Void
+    private var interrupted = false
+    private var terminal = false
+    private var received: Set<OriginalPart> = []
+    var onThumbnail: ((Int64, CGImage) -> Void)?
+    var onTiming: ((CaptureMetrics.Event) -> Void)?
 
-    private var still: URL?
-    private var raw: URL?
-    private var liveMovie: URL?
-    private var processingError: Error?
-
-    init(format: PhotoFormat?, started: @escaping () -> Void,
-         finished: @escaping (Result<String, Error>) -> Void) throws {
-        let folder = URL.documentsDirectory.appending(path: "Originals", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        baseURL = folder.appending(path: "VF_\(UUID().uuidString)", directoryHint: .notDirectory)
-        self.format = format
+    init(format: PhotoFormat?, requiresAudio: Bool = true, requestID: Int64? = nil,
+         expectedProfile: MovieProfile? = nil, expectedCodec: MovieCodec? = nil,
+         expectedRotationDegrees: Double? = nil,
+         store: OriginalStore = .shared, staged: @escaping () -> Void = {},
+         started: @escaping () -> Void, finished: @escaping (Result<String, Error>) -> Void) throws {
+        self.store = store
+        self.ticket = try store.prepare(format: format, requiresAudio: requiresAudio, requestID: requestID,
+                                        profile: expectedProfile.map { VideoExpectation($0, codec: expectedCodec) },
+                                        expectedRotationDegrees: expectedRotationDegrees)
+        self.staged = staged
         self.started = started
         self.finished = finished
     }
 
-    var movieURL: URL { baseURL.appendingPathExtension("mov") }
+    var movieURL: URL { ticket.file(.mov, in: store.folder) }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        let timestamp = CaptureMetrics.now
+        guard let id = ticket.requestID, resolvedSettings.uniqueID == id else { return }
+        onTiming?(.callback(id, timestamp))
+    }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        do {
-            if let error { throw error }
-            guard let data = photo.fileDataRepresentation() else { throw CameraError("无法读取照片数据") }
-            let suffix = photo.isRawPhoto ? "dng" : (format?.processedCodec == .hevc ? "heic" : "jpg")
-            let file = baseURL.appendingPathExtension(suffix)
-            try data.write(to: file, options: [.atomic])
-            if photo.isRawPhoto { raw = file } else { still = file }
-        } catch {
-            processingError = error
+        let part: OriginalPart = photo.isRawPhoto ? .dng : ticket.parts.contains(.heic) ? .heic : .jpg
+        receive(part, requestID: photo.resolvedSettings.uniqueID, error: error) {
+            photo.fileDataRepresentation()
+        }
+    }
+
+    // Also used to replay out-of-order and repeated delegate events without camera hardware.
+    func receive(_ part: OriginalPart, requestID: Int64, error: Error? = nil, bytes: @escaping () -> Data?) {
+        queue.async { [self] in
+            guard !terminal, ticket.accepts(requestID), ticket.parts.contains(part),
+                  part != .mov, !received.contains(part) else { return }
+            guard error == nil, let data = bytes() else { interrupted = true; return }
+            do {
+                try data.write(to: ticket.file(part, in: store.folder), options: .atomic)
+                received.insert(part)
+            } catch {
+                interrupted = true
+            }
         }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingLivePhotoToMovieFileAt outputFileURL: URL,
                      duration: CMTime, photoDisplayTime: CMTime, resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: Error?) {
-        if let error { processingError = error } else { liveMovie = outputFileURL }
+        queue.async { [self] in
+            guard !terminal, ticket.accepts(resolvedSettings.uniqueID) else { return }
+            if error != nil || outputFileURL.standardizedFileURL != movieURL.standardizedFileURL {
+                interrupted = true
+            }
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: Error?) {
-        guard let format, error == nil, processingError == nil,
-              !format.hasRAW || raw != nil,
-              format.processedCodec == nil || still != nil,
-              !format.isLive || liveMovie != nil, let main = still ?? raw else {
-            incomplete(error ?? processingError)
-            return
-        }
-        var resources: [(PHAssetResourceType, URL)] = [(.photo, main)]
-        if let raw, still != nil { resources.append((.alternatePhoto, raw)) }
-        if let liveMovie { resources.append((.pairedVideo, liveMovie)) }
-        save(resources)
+        complete(requestID: resolvedSettings.uniqueID, error: error)
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL,
                     from connections: [AVCaptureConnection]) {
-        started()
+        queue.async { [self] in
+            guard !terminal, fileURL.standardizedFileURL == movieURL.standardizedFileURL else { return }
+            started()
+        }
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
                     from connections: [AVCaptureConnection], error: Error?) {
-        if let error, (error as NSError).userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool != true {
-            incomplete(error)
-            return
-        }
-        save([(.video, outputFileURL)], interrupted: error != nil)
+        complete(requestID: nil, error: outputFileURL.standardizedFileURL == movieURL.standardizedFileURL
+                 ? error : CameraError("录像文件不符"))
     }
 
-    private func incomplete(_ error: Error?) {
-        let reason = error?.localizedDescription ?? "缺少部分文件"
-        let retained = [still, raw, movieURL].compactMap { $0 }.contains { FileManager.default.fileExists(atPath: $0.path) }
-        let suffix = retained ? "。已写入的文件保留在「文件」的 ViewFinder/Originals 中" : ""
-        finished(.failure(CameraError("拍摄未完成 · \(reason)\(suffix)")))
-    }
-
-    private func save(_ files: [(PHAssetResourceType, URL)], interrupted: Bool = false) {
-        // Keep staged originals if access is denied, Photos rejects the format,
-        // or the process is suspended. Remove them only after a successful import.
-        let retained = "原片保留在「文件」的 ViewFinder/Originals 中"
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [self] access in
-            guard access == .authorized || access == .limited else {
-                finished(.failure(CameraError("未获相册写入权限，\(retained)")))
-                return
-            }
-            PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetCreationRequest.forAsset()
-                for (type, file) in files {
-                    request.addResource(with: type, fileURL: file, options: nil)
+    func complete(requestID: Int64?, error: Error? = nil) {
+        queue.async { [self] in
+            guard !terminal, requestID == ticket.requestID || ticket.requestID == nil else { return }
+            terminal = true
+            let wasInterrupted = interrupted || error != nil
+            staged()
+            Task { [store, ticket, onThumbnail, onTiming, finished] in
+                do {
+                    let result = try await store.finish(ticket, interrupted: wasInterrupted, onThumbnail: onThumbnail)
+                    if let id = ticket.requestID {
+                        onTiming?(.receipt(id, CaptureMetrics.now, result.status))
+                    }
+                    switch result.status {
+                    case .saved, .recoverable: finished(.success(result.message))
+                    case .partial, .failed: finished(.failure(CameraError(result.message)))
+                    }
+                } catch {
+                    if let id = ticket.requestID {
+                        onTiming?(.receipt(id, CaptureMetrics.now, .failed))
+                    }
+                    finished(.failure(CameraError("无法确认保存状态，请检查相册与「文件」中的 Originals")))
                 }
-            } completionHandler: { [self] success, error in
-                guard success else {
-                    finished(.failure(CameraError("未能写入相册，\(retained)。\(error?.localizedDescription ?? "")")))
-                    return
-                }
-                for (_, file) in files { try? FileManager.default.removeItem(at: file) }
-                finished(.success(interrupted ? "录像提前结束，已保存可用片段" : "已保存到相册"))
             }
         }
     }
