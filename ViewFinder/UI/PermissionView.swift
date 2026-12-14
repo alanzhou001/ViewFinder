@@ -166,7 +166,7 @@ private extension PermissionKind {
         case .camera: "用于取景、拍照和录制视频。"
         case .microphone: "用于录制视频时收音。"
         case .photoLibrary: "仅允许添加照片和视频，不读取相册。"
-        case .motion: "用于水平仪和空间排练。验证时短暂开启活动更新，不保存活动历史。"
+        case .motion: "用于水平仪、照片转向核对和空间辅助。验证时短暂开启活动更新，不保存活动历史。"
         }
     }
 }

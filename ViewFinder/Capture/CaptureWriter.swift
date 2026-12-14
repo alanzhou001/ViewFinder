@@ -19,6 +19,8 @@ final class CaptureWriter: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFil
     private var terminal = false
     private var received: Set<OriginalPart> = []
     var onThumbnail: ((Int64, CGImage) -> Void)?
+    var calibration: CalibrationShot?
+    private var photoTime: Double?
     var onTiming: ((CaptureMetrics.Event) -> Void)?
 
     init(format: PhotoFormat?, requiresAudio: Bool = true, requestID: Int64? = nil,
@@ -45,6 +47,12 @@ final class CaptureWriter: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFil
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let part: OriginalPart = photo.isRawPhoto ? .dng : ticket.parts.contains(.heic) ? .heic : .jpg
+        if !photo.isRawPhoto, error == nil, let calibration,
+           photo.resolvedSettings.uniqueID == ticket.requestID, photo.timestamp.isNumeric, photo.timestamp.epoch == 0,
+           calibration.size == PhotoSize(photo.resolvedSettings.photoDimensions) {
+            let time = photo.timestamp.seconds
+            queue.async { [self] in if !terminal && photoTime == nil { photoTime = time } }
+        }
         receive(part, requestID: photo.resolvedSettings.uniqueID, error: error) {
             photo.fileDataRepresentation()
         }
@@ -101,9 +109,19 @@ final class CaptureWriter: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFil
             terminal = true
             let wasInterrupted = interrupted || error != nil
             staged()
-            Task { [store, ticket, onThumbnail, onTiming, finished] in
+            let probe = wasInterrupted ? nil : calibration
+            let time = photoTime
+            let preview: ((Int64, CGImage) -> Void)?
+            if let probe {
+                preview = { [onThumbnail] id, image in
+                    onThumbnail?(id, image)
+                    guard id == requestID else { return }
+                    probe.compare(image, requestID: id, time: time)
+                }
+            } else { preview = onThumbnail }
+            Task { [store, ticket, onTiming, finished] in
                 do {
-                    let result = try await store.finish(ticket, interrupted: wasInterrupted, onThumbnail: onThumbnail)
+                    let result = try await store.finish(ticket, interrupted: wasInterrupted, onThumbnail: preview)
                     if let id = ticket.requestID {
                         onTiming?(.receipt(id, CaptureMetrics.now, result.status))
                     }

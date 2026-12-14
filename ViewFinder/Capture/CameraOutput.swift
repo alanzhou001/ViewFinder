@@ -57,7 +57,7 @@ extension CameraEngine {
         enableFrames()
     }
 
-    func takePhoto(timing: inout CaptureTiming) throws {
+    func takePhoto(timing: inout CaptureTiming, calibration: CalibrationShot? = nil) throws {
         guard state.mode == .photo, state.canCapture, !rotationPending, let device = input?.device,
               AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
               device.uniqueID == state.lens?.id, device.videoZoomFactor == state.zoomFactor,
@@ -100,6 +100,10 @@ extension CameraEngine {
         pendingPhotos.insert(id)
         state.photoInFlight = true
         state.statusMessage = "正在保存照片…"
+        if let calibration, calibration.k.isCurrent(state: state, sampleTime: calibration.frame.time,
+                                                            size: calibration.frame.size, now: CaptureMetrics.now) {
+            writer.calibration = calibration
+        }
         timing.submitted = CaptureMetrics.now
         photo.capturePhoto(with: settings, delegate: writer)
         timing.returned = CaptureMetrics.now

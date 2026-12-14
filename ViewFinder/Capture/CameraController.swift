@@ -54,7 +54,8 @@ final class CameraController {
     func setThumbnailHandler(_ handler: ((Int64, CGImage) -> Void)?) {
         engine.perform { $0.thumbnailHandler = handler }
     }
-    func shutter(intent: CaptureIntent = .init(task: UUID(), mode: .quick, target: nil, enabled: false, locked: false)) {
+    func shutter(intent: CaptureIntent = .init(task: UUID(), mode: .quick, target: nil, enabled: false, locked: false),
+                 calibration: CalibrationShot? = nil) {
         let press = CaptureTiming(pressed: CaptureMetrics.now, intent: intent, state: state)
         engine.perform { engine in
             var timing = press
@@ -67,7 +68,7 @@ final class CameraController {
             if engine.state.configurationID != timing.group.version {
                 timing = CaptureTiming(pressed: press.pressed, intent: press.intent, state: engine.state)
             }
-            try engine.takePhoto(timing: &timing)
+            try engine.takePhoto(timing: &timing, calibration: calibration)
         }
     }
     func startRecording() { capture { try $0.record() } }
