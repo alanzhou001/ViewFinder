@@ -45,7 +45,7 @@ struct DevelopFrame: Sendable {
     var isRaw: Bool { format == "DNG" || format == "RAW" }
 }
 
-enum DevelopOutput: String {
+enum DevelopOutput: String, CaseIterable {
     case jpeg = "JPEG"
     case heif = "HEIF 10 位"
 }
@@ -96,7 +96,9 @@ actor DevelopRenderer {
         return try render(adjust(CIImage(cgImage: frame.before), settings))
     }
 
-    func save(_ frame: DevelopFrame, settings: DevelopAdjustments, format: DevelopOutput) async throws {
+    func save(_ frame: DevelopFrame, settings: DevelopAdjustments, format: DevelopOutput,
+              committing: @MainActor () -> Void) async throws {
+        try Task.checkCancellation()
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard access == .authorized || access == .limited else { throw DevelopFailure.permission }
         try Task.checkCancellation()
@@ -105,6 +107,20 @@ actor DevelopRenderer {
             .appendingPathExtension(format == .jpeg ? "jpg" : "heic")
         defer { try? FileManager.default.removeItem(at: target) }
 
+        try renderCopy(frame, settings: settings, format: format, to: target)
+        try Task.checkCancellation()
+        await committing()
+        try Task.checkCancellation()
+        let current = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        guard current == .authorized || current == .limited else { throw DevelopFailure.permission }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: target, options: nil)
+        }
+    }
+
+    func renderCopy(_ frame: DevelopFrame, settings: DevelopAdjustments, format: DevelopOutput, to target: URL) throws {
+        try Task.checkCancellation()
+        guard !FileManager.default.fileExists(atPath: target.path) else { throw DevelopFailure.render }
         // Always render from the source at full size. Only a new, flattened asset is added.
         try autoreleasepool {
             let input: CIImage
@@ -123,10 +139,10 @@ actor DevelopRenderer {
                 try context.writeHEIF10Representation(of: result, to: target, colorSpace: display, options: [quality: 0.96])
             }
         }
-        try Task.checkCancellation()
-        try await PHPhotoLibrary.shared().performChanges {
-            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: target, options: nil)
-        }
+        guard let source = CGImageSourceCreateWithURL(target as CFURL, nil),
+              CGImageSourceGetStatus(source) == .statusComplete,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              image.width > 0, image.height > 0 else { throw DevelopFailure.render }
     }
 
     private func decodeRaw(_ file: DevelopFile, preview: Bool) throws -> CIImage {
