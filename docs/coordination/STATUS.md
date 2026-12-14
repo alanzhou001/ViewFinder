@@ -1,6 +1,8 @@
 # 进展与决定 · 2026-12-14
 
-**当前阶段**　[0.1.0（2）试用版](../engineering/V3-pilot.md) 已在 iPhone 14 Pro 上签名、安装和启动。首份取景构建的预览由用户确认为正常。M0 实机验收未结束。核心私有，不授权发布、外传素材或变更许可。
+**本轮优先级**　主测机改为 iPhone 18 Pro，拍照先验收风景与建筑的地平线、透视、引导线。暂停视频运镜开发。云端模型仅评估方案，未获上传画面或调用付费服务授权。
+
+**当前阶段**　[0.2.0（3）风景与建筑试验](../engineering/B03-landscape.md) 已完成签名和模拟器 111 项测试，待真机更新与现场试拍。18 Pro 已有 0.1.0（2）。[14 Pro 试用记录](../engineering/V3-pilot.md)仅保留作历史证据。核心私有，不授权发布、外传素材或变更许可。
 
 [首轮里程碑](https://github.com/alanzhou001/ViewFinder/milestone/1) · [全部任务](https://github.com/alanzhou001/ViewFinder/issues) · [V3 计划](../ViewFinder-Plan-V3.md) · [执行方式](README.md)
 
@@ -12,10 +14,10 @@
 | [#2 商用准备](https://github.com/alanzhou001/ViewFinder/issues/2) | 主 Agent | [核心私有决定与台账](../rights/README.md) | 首次引入、升级、分发或拆出模块时复核用途、权属及再分发条款 |
 | [#3 R01 / R10 构图偏好](https://github.com/alanzhou001/ViewFinder/issues/3) | 研究副 Agent | [R10 盲评设计](../research/R10-blind-review.md) 已复核，明确失败与缺失的分母 | 取得素材授权，锁定分组、时限和否决条件后试点。权重和效果均未实测 |
 | [#4 H001 单轴转角](https://github.com/alanzhou001/ViewFinder/issues/4) | 主 Agent | [近轴反例](../research/R02-near-axis.md) 已独立复算。保留 [v0.1.0](../handoffs/H001.md) 精确共轴条件 | 待 A04 实机标定与 B04 前置完成，暂不显示角度 |
-| [#5 A02–A08 设备能力](https://github.com/alanzhou001/ViewFinder/issues/5) | 工程副 Agent | [公开接口与验证矩阵](../engineering/ios-capabilities.md) | 14 Pro 预览已确认。下一步核对主摄照片和有声视频。A08 待独立样片及同步屏录 |
-| [#6 R05 / B04 / C04 HUD](https://github.com/alanzhou001/ViewFinder/issues/6) | 工程交互、研究复核 | [两张参考及状态表](../engineering/hud.md) | 已补[合成向量](../research/R05-R07-validation.md)与回放。待 A04 标定及 T06 盲测 |
-| [#9 B01–B10 拍照](https://github.com/alanzhou001/ViewFinder/issues/9) | 工程副 Agent、主 Agent | 三模式、点选跟踪、端侧候选比较、过期撤销、拍后检查和计时 | T01–T06 现场对照、多人交叉、标靶与离线测试 |
-| [#10 C01–C08 运镜](https://github.com/alanzhou001/ViewFinder/issues/10) | 空间工程 | 直推与斜移合成回放，Debug 独立 AR 试录 | A08 未通过。真实路线与主体联动仍禁用 |
+| [#5 A02–A08 设备能力](https://github.com/alanzhou001/ViewFinder/issues/5) | 工程副 Agent | 新增横屏方向与倍率 9 项回归 | 18 Pro 左右横屏、锁竖屏、变焦、保存方向和拍摄规格回读 |
+| [#6 R05 / B04 / C04 HUD](https://github.com/alanzhou001/ViewFinder/issues/6) | 工程交互、研究复核 | [二维参照与合成场景](../engineering/B03-landscape.md)已渲染横竖屏各三组 | 待 A04 标定及 T06 盲测，角度与走位不启用 |
+| [#9 B01–B10 拍照](https://github.com/alanzhou001/ViewFinder/issues/9) | 工程副 Agent、主 Agent | 开发版新增风景建筑入口，后摄本地提取水平边线、建筑收敛及引导线 | [水岸、建筑、街道及反例](../research/R03-landscape-pilot.md)现场对照 |
+| [#10 C01–C08 运镜](https://github.com/alanzhou001/ViewFinder/issues/10) | 空间工程 | 保留原有合成回放与 Debug 独立试录 | 依用户要求暂停开发。真实路线与主体联动仍禁用 |
 | [#11 D01–D09 集成](https://github.com/alanzhou001/ViewFinder/issues/11) | 工程副 Agent、主 Agent | 原件回读和恢复、手动锁、监看、调色副本 | 逐规格 T09–T12 验收，发布与分发未授权 |
 
 保留 41 项 V3 CSV 原始基线。A–D 共 35 项的工程覆盖、测试类型与剩余条件见[试用记录](../engineering/V3-pilot.md)。E01–E06 仍属后续扩展。
@@ -31,6 +33,7 @@
 | D-005 | R01 惩罚函数暂作对照，不进入默认推荐 | 取得经授权的成片盲测、耗时及失败率数据后复核 |
 | D-006 | 用户于 2026-12-14 明确启动 V3 工程实现。自 `0aff616` 起允许按依赖修改 Swift、Xcode、必要配置和测试，第一项为 #1 A01 | 按任务复核。两类设备启动与权限恢复有记录后才开放 A02、A05 验收。H001 仍限合成对照，未获实机证据不得启用 |
 | D-007 | 用户确认执行 A01–D09 全部 35 项。自 `aabad35` 起开展采集、存储、取景界面与后期开发，并行做构图、规划和空间工具的隔离实现与测试。14 Pro 可先试用开发构建 | 单机开发不替代两类机型验收。生产路径不启用未经验证的专业组合、空间指令、角度及新排序。TestFlight 只准备，分发和外发另行授权 |
+| D-008 | 根据用户更新后的目标，从 450ae5e 继续实现 A04、B01–B07 的拍照引导，先在独立开发构建验证风景与建筑的线结构、可见画幅、转屏与变焦。以 18 Pro 为主测机，14 Pro 保留为历史证据 | 暂停 C 组运镜。未经真机标定不显示转角、距离、走位或几何对准绿框。GPT-6.3 仅作为可选视觉比较方案，默认不联网、不发送素材。 |
 
 ## 首轮记录
 
@@ -40,4 +43,6 @@
 
 [e954a76](https://github.com/alanzhou001/ViewFinder/commit/e954a768ee064f0bc5d84dcb8efb728adc63121f) 实现取景试用版。工程负责人开发采集、参数和计时，成员分别负责原件、端侧规划与空间实验。研究负责人提交 R05–R07 合成预期，主 Agent 集成界面、感知、后期、签名与测试。独立复核发现原件替换、参数排队、跟踪器重建等风险，已加保护和回归测试。模拟器 87 项通过。未把真机预览推广为保存、录音或专业格式的通过证据。
 
-下一项为 14 Pro 主摄照片及短有声录像的本地回读。用户选择拍摄对象并操作快门，核对方向、声音、原片与 HUD 隔离及权限恢复。未获素材授权不得取回照片、录音或视频。同步准备 A01 其余设备、A04 标靶和 A05–A08 试点。
+## 18 Pro 风景与建筑试用
+
+工程组完成转屏、变焦与线段提取，研究组给出五组可复算反例。主 Agent 集成可见画幅采样、几何判断、两帧确认和取景器。独立评审指出左右横屏更新、拍后提示遮挡、倍率标识和同中心反斜率误判，已修正。六张原创合成场景的 HUD 回放和测试报告只留在本机。下一项为设备更新与 A04 标靶回读。用户操作快门，在手机本地核对方向、实际镜头、保存结果和原件隔离。未获授权不得取回照片、录音或视频。

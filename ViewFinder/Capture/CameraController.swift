@@ -62,6 +62,17 @@ final class CameraController {
     func setOrientation(_ orientation: UIInterfaceOrientation) {
         engine.perform { try $0.rotate(to: orientation) }
     }
+    func bindPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
+        engine.perform { [weak layer] engine in
+            guard let layer else { return }
+            engine.previewLayer = layer
+            if #available(iOS 27.0, *) { return }
+            guard engine.state.mode == .photo, engine.state.isRunning,
+                  let device = engine.input?.device else { return }
+            engine.monitorRotation(on: device)
+            try engine.rotationChanged()
+        }
+    }
     func setFrameHandler(_ handler: CameraFrameHandler?) {
         engine.perform { $0.updateHandler(handler) }
     }
@@ -69,7 +80,25 @@ final class CameraController {
         engine.perform { try $0.change { $0.mode = mode } }
     }
     func selectLens(_ lens: CameraLens) {
-        engine.perform { try $0.change { $0.lens = lens } }
+        let version = state.configurationID
+        engine.perform { engine in
+            guard engine.state.configurationID == version, engine.state.lenses.contains(lens) else {
+                throw CameraError("镜头选项已失效，请重新选择。")
+            }
+            try engine.change {
+                $0.lens = lens
+                $0.zoomFactor = 1
+            }
+        }
+    }
+    func selectZoom(_ option: ZoomOption) {
+        engine.perform { try $0.selectZoom(option) }
+    }
+    func zoom(by scale: Double, configurationID: UInt64) {
+        engine.perform { engine in
+            let target = try engine.state.pinchTarget(by: scale, configurationID: configurationID)
+            try engine.zoom(to: target, lens: engine.state.lens, version: configurationID)
+        }
     }
     func setMuted(_ muted: Bool) {
         engine.perform { try $0.change { $0.isMuted = muted } }
@@ -188,6 +217,9 @@ final class CameraEngine: @unchecked Sendable {
     var thumbnailHandler: ((Int64, CGImage) -> Void)?
     var thumbnailSequence: Int64 = 0
     var orientation: UIInterfaceOrientation = .portrait
+    weak var previewLayer: AVCaptureVideoPreviewLayer?
+    var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    var rotationObservers: [NSKeyValueObservation] = []
     var rotationPending = false
     private var receiver: FrameReceiver?
     private var handler: CameraFrameHandler?
@@ -233,7 +265,8 @@ final class CameraEngine: @unchecked Sendable {
     }
 
     func enableFrames() {
-        state.canAnalyze = state.isRunning && analysis.connection(with: .video)?.isActive == true
+        state.canAnalyze = state.isRunning && state.photoDirectionMatchesPreview && !rotationPending
+            && analysis.connection(with: .video)?.isActive == true
             && analysis.connection(with: .video)?.isEnabled == true
         updateHandler(handler)
     }
@@ -261,8 +294,16 @@ final class CameraEngine: @unchecked Sendable {
             deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera],
             mediaType: .video, position: .unspecified
         ).devices.filter { !$0.isVirtualDevice }
-        state.lenses = devices.map {
-            CameraLens(id: $0.uniqueID, title: $0.localizedName, isFront: $0.position == .front)
+        state.lenses = devices.map { device in
+            let title: String
+            switch (device.position, device.deviceType) {
+            case (.back, .builtInWideAngleCamera): title = "主摄"
+            case (.back, .builtInUltraWideCamera): title = "超广角"
+            case (.back, .builtInTelephotoCamera): title = "长焦"
+            case (.front, .builtInWideAngleCamera): title = "前置"
+            default: title = device.localizedName
+            }
+            return CameraLens(id: device.uniqueID, title: title, isFront: device.position == .front)
         }
         if state.lens == nil {
             let main = devices.first { $0.deviceType == .builtInWideAngleCamera && $0.position == .back }
@@ -296,6 +337,8 @@ final class CameraEngine: @unchecked Sendable {
         // Keep the session alive until AVFoundation finishes any in-flight file.
         guard recordingID == nil, pendingPhotos.isEmpty else { return }
         if session.isRunning { session.stopRunning() }
+        rotationObservers.removeAll()
+        rotationCoordinator = nil
         if !handoffs.isEmpty {
             configure {
                 session.outputs.forEach(session.removeOutput)

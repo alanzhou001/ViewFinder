@@ -10,6 +10,9 @@ struct FrameSample {
     let light: LumaMetrics
     let zebra: [CGRect]
     let thumbnail: CGImage?
+    #if DEBUG
+    var landscape: SceneCue? = nil
+    #endif
 
     static var now: TimeInterval { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
 
@@ -69,6 +72,10 @@ struct TrackContinuity {
 
 /// One instance per subject and configuration, called only on CameraEngine's serial frame queue.
 final class FrameAnalyzer {
+    #if DEBUG
+    var sceneRequest: SceneRequest?
+    private var gate = SceneGate()
+    #endif
     private let sequence = VNSequenceRequestHandler()
     private var tracking: VNTrackObjectRequest?
     private var continuity: TrackContinuity
@@ -137,8 +144,14 @@ final class FrameAnalyzer {
             thumbnail = context.createCGImage(image, from: image.extent.integral)
             lastImage = time
         }
-        return FrameSample(time: time, size: CGSize(width: w, height: h),
+        var result = FrameSample(time: time, size: CGSize(width: w, height: h),
                            rect: tracking == nil ? nil : continuity.rect, lost: selected && tracking == nil,
                            light: cached, zebra: zebra ? stripes : [], thumbnail: thumbnail)
+        #if DEBUG
+        if !selected, let sceneRequest {
+            result.landscape = gate.accept(sceneRequest.analyze(buffer), time: time)
+        }
+        #endif
+        return result
     }
 }

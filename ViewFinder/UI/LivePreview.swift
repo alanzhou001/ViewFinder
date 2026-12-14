@@ -6,9 +6,39 @@ private final class PreviewSurface: UIView {
     var preview: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
     var orientationChanged: ((UIInterfaceOrientation) -> Void)?
     private var orientation = UIInterfaceOrientation.unknown
+    private var observingRotation = false
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
+        if observingRotation {
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+            observingRotation = false
+        }
+        guard window != nil else { return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        observingRotation = true
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshLayout),
+                                               name: UIDevice.orientationDidChangeNotification, object: nil)
+        setNeedsLayout()
+    }
+
+    @objc private func refreshLayout() {
+        // A 180 degree turn can leave the bounds unchanged.
+        DispatchQueue.main.async { [weak self] in
+            self?.setNeedsLayout()
+            self?.window?.rootViewController?.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in
+                self?.setNeedsLayout()
+            }
+        }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        refreshInterfaceOrientation()
+    }
+
+    func refreshInterfaceOrientation() {
         guard let scene = window?.windowScene else { return }
         let value: UIInterfaceOrientation
         if #available(iOS 26.0, *) { value = scene.effectiveGeometry.interfaceOrientation }
@@ -29,11 +59,13 @@ private struct LivePreview: UIViewRepresentable {
         let view = PreviewSurface()
         view.preview.videoGravity = .resizeAspectFill
         view.preview.session = camera.session
+        camera.bindPreviewLayer(view.preview)
         view.orientationChanged = { [weak camera] value in camera?.setOrientation(value) }
         return view
     }
 
     func updateUIView(_ uiView: PreviewSurface, context: Context) {
+        uiView.refreshInterfaceOrientation()
         guard active, let link = uiView.preview.connection else { return }
         if link.isVideoRotationAngleSupported(angle), link.videoRotationAngle != angle {
             link.videoRotationAngle = angle
@@ -51,6 +83,11 @@ struct ViewfinderFeed: View {
     let grid: Bool
     let diagnostic: Bool
     let select: (CGPoint) -> Void
+    @GestureState private var pinch: Pinch?
+    private struct Pinch {
+        let version: UInt64
+        var scale: Double
+    }
 
     var body: some View {
         let state = camera.state
@@ -108,12 +145,22 @@ struct ViewfinderFeed: View {
                         }
                     }
                 }
-                if let roll = guide.roll, guide.level {
+                #if DEBUG
+                if guide.viewport == size, let cue = guide.sceneCue(state), pinch == nil {
+                    LandscapeHUD(cue: cue, sky: guide.preferSky)
+                }
+                #endif
+                if let roll = guide.roll, guide.level, state.photoDirectionMatchesPreview {
                     ZStack {
                         Capsule().fill(.black.opacity(0.45)).frame(width: 115, height: 4)
                         Capsule().fill(.white).frame(width: 115, height: 1)
                         Capsule().fill(.yellow).frame(width: 58, height: 2).rotationEffect(.degrees(-roll))
                     }.shadow(radius: 2)
+                }
+                if let pinch, let factor = try? state.pinchTarget(by: pinch.scale, configurationID: pinch.version) {
+                    Text("松手应用 " + ZoomSource.label(factor * state.displayZoomFactor / state.zoomFactor))
+                        .font(.headline.monospacedDigit()).foregroundStyle(.yellow).padding(12)
+                        .background(.black.opacity(0.72), in: Capsule())
                 }
                 if guide.histogram, let bins = guide.frame?.light.histogram {
                     Canvas { canvas, size in
@@ -130,11 +177,22 @@ struct ViewfinderFeed: View {
                 }
             }
             .contentShape(Rectangle())
+            .simultaneousGesture(MagnifyGesture().updating($pinch) { value, pending, _ in
+                guard camera.state.zoomRange != nil else { return }
+                pending = Pinch(version: pending?.version ?? camera.state.configurationID,
+                                scale: Double(value.magnification))
+            }.onEnded { value in
+                guard let pinch, camera.state.zoomRange != nil else { return }
+                camera.zoom(by: Double(value.magnification), configurationID: pinch.version)
+            })
             .onTapGesture { point in
                 guard guide.enabled, !guide.locked, guide.frame?.fresh(at: FrameSample.now) == true,
                       let source = mapping?.source(point) else { return }
                 select(source)
             }
         }.clipped()
+        #if DEBUG
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { guide.viewport = $0 }
+        #endif
     }
 }

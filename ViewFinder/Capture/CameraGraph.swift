@@ -1,6 +1,18 @@
 import AVFoundation
 import UIKit
 
+extension UIInterfaceOrientation {
+    // Both enums name the side with the charging port. UIDeviceOrientation reverses left/right.
+    var cameraOrientation: AVCaptureVideoOrientation {
+        switch self {
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        case .portraitUpsideDown: return .portraitUpsideDown
+        default: return .portrait
+        }
+    }
+}
+
 extension CameraEngine {
     func change(_ edit: (inout CameraState) -> Void) throws {
         guard state.isRunning, recordingID == nil, pendingPhotos.isEmpty else {
@@ -134,6 +146,7 @@ extension CameraEngine {
         state.statusMessage = nil
         state.movieProfiles = profiles
         state.hasAudioInput = false
+        try installZoom(on: device)
         if requested.mode == .photo {
             try preparePhoto(device)
         } else {
@@ -152,6 +165,7 @@ extension CameraEngine {
             try MovieFormats.apply(codec, to: movie)
             state.movieCodec = codec
         }
+        monitorRotation(on: device)
         try applyOrientation()
         if lockRecovery == .resetOnStart {
             try device.lockForConfiguration()
@@ -162,6 +176,14 @@ extension CameraEngine {
         guard session.isRunning, primary.connection(with: .video)?.isActive == true else {
             session.stopRunning()
             throw CameraError("相机连接未激活，无法拍摄。")
+        }
+        if state.mode == .photo {
+            guard abs(Double(device.videoZoomFactor) - state.zoomFactor) < 0.00001,
+                  availablePhotoFormats(device).contains(state.photoFormat) else {
+                throw CameraError("相机启动后未保持照片倍率或格式。")
+            }
+            state.zoomFactor = Double(device.videoZoomFactor)
+            state.zoomSources = ZoomSource.discover(lenses: state.lenses, active: device)
         }
         state.isRunning = true
         state.hasAudioInput = movie.connection(with: .audio)?.isActive == true
@@ -203,6 +225,30 @@ extension CameraEngine {
     func rotate(to next: UIInterfaceOrientation) throws {
         guard next != .unknown, next != orientation else { return }
         orientation = next
+        try rotationChanged()
+    }
+
+    func monitorRotation(on device: AVCaptureDevice) {
+        rotationObservers.removeAll()
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
+        rotationCoordinator = coordinator
+        guard state.mode == .photo else { return }
+        // The OS delivers KVO on the main queue. Re-read both angles on the session queue,
+        // ignoring already queued events for a former camera or detached preview.
+        let changed: (AVCaptureDevice.RotationCoordinator, NSKeyValueObservedChange<CGFloat>) -> Void = {
+            [weak self] current, _ in
+            self?.perform { engine in
+                guard engine.rotationCoordinator === current else { return }
+                try engine.rotationChanged()
+            }
+        }
+        rotationObservers.append(coordinator.observe(\.videoRotationAngleForHorizonLevelCapture, changeHandler: changed))
+        if #unavailable(iOS 27.0) {
+            rotationObservers.append(coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, changeHandler: changed))
+        }
+    }
+
+    func rotationChanged() throws {
         guard state.isRunning else { return }
         invalidateFrames()
         rotationPending = true
@@ -212,21 +258,22 @@ extension CameraEngine {
     }
 
     func applyOrientation() throws {
-        guard let device = input?.device,
+        guard let coordinator = rotationCoordinator, coordinator.device === input?.device,
               let main = (state.mode == .photo ? photo as AVCaptureOutput : movie).connection(with: .video)
         else { throw CameraError("视频连接不可用。") }
-        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
-        var angle = coordinator.videoRotationAngleForHorizonLevelCapture
+        let physical = coordinator.videoRotationAngleForHorizonLevelCapture
+        let preview: CGFloat
         if #available(iOS 27.0, *) {
-            switch orientation {
-            case .landscapeLeft: angle = coordinator.videoRotationAngleRelative(toDeviceOrientation: .landscapeLeft)
-            case .landscapeRight: angle = coordinator.videoRotationAngleRelative(toDeviceOrientation: .landscapeRight)
-            case .portraitUpsideDown: angle = coordinator.videoRotationAngleRelative(toDeviceOrientation: .portraitUpsideDown)
-            default: angle = coordinator.videoRotationAngleRelative(toDeviceOrientation: .portrait)
-            }
+            preview = coordinator.videoRotationAngleRelative(toDeviceOrientation: orientation.cameraOrientation)
+        } else if state.mode == .photo, coordinator.previewLayer != nil {
+            preview = coordinator.videoRotationAngleForHorizonLevelPreview
+        } else {
+            preview = physical
         }
-        guard main.isVideoRotationAngleSupported(angle) else { throw CameraError("当前输出不支持所需拍摄方向。") }
+        let capture = state.mode == .photo ? physical : preview
+        guard main.isVideoRotationAngleSupported(capture) else { throw CameraError("当前输出不支持所需拍摄方向。") }
         for connection in [main, analysis.connection(with: .video)].compactMap({ $0 }) {
+            let angle = connection === main ? capture : preview
             guard connection.isVideoRotationAngleSupported(angle) else {
                 connection.isEnabled = false
                 continue
@@ -236,9 +283,27 @@ extension CameraEngine {
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = false
             }
+            if connection.videoRotationAngle != angle { connection.videoRotationAngle = angle }
+        }
+        state.rotationAngle = preview
+        state.captureRotationAngle = capture
+        rotationPending = false
+    }
+
+    func refreshPhotoOrientation() throws {
+        guard let coordinator = rotationCoordinator, coordinator.device === input?.device,
+              let connection = photo.connection(with: .video) else { throw CameraError("照片方向不可用。") }
+        // Device rotation need not change the interface (portrait lock). Sample at shutter time.
+        let angle = coordinator.videoRotationAngleForHorizonLevelCapture
+        guard connection.isVideoRotationAngleSupported(angle) else { throw CameraError("当前照片方向不受支持。") }
+        if connection.videoRotationAngle != angle {
+            guard pendingPhotos.isEmpty else { throw CameraError("正在完成上一方向的照片，请稍后重试。") }
             connection.videoRotationAngle = angle
         }
-        state.rotationAngle = angle
-        rotationPending = false
+        if state.captureRotationAngle != angle {
+            state.captureRotationAngle = angle
+            invalidateFrames()
+            enableFrames()
+        }
     }
 }

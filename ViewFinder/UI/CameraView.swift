@@ -40,7 +40,7 @@ struct CameraView: View {
         GeometryReader { proxy in
             let wide = proxy.size.width > proxy.size.height
             VStack(spacing: 0) {
-                topBar
+                topBar(wide: wide)
                 if permissions.status(for: .camera) == .authorized {
                     if wide {
                         HStack(spacing: 0) {
@@ -84,6 +84,16 @@ struct CameraView: View {
                 key.enabled && previous.enabled && previous.analyzing && key.analyzing
             guide.reset(camera, active: key.running, motionAllowed: key.motion, preserve: preserve)
         }
+        #if DEBUG
+        .onChange(of: guide.sceneGoal) { _, _ in
+            guide.reset(camera, active: running, motionAllowed: motionAllowed)
+        }
+        .onChange(of: guide.viewport) { _, _ in
+            if guide.sceneRequest(state) != nil {
+                guide.reset(camera, active: running, motionAllowed: motionAllowed)
+            }
+        }
+        #endif
         .onChange(of: state.isRecording) { _, _ in guide.planner.cancel(); intentOpen = false; advice = nil }
         .onChange(of: state.statusMessage) { _, message in shownMessage = message }
         .task(id: shownMessage) {
@@ -128,7 +138,7 @@ struct CameraView: View {
         }, openEditor: { open(.editor) })
     }
 
-    private var topBar: some View {
+    private func topBar(wide: Bool) -> some View {
         HStack(spacing: 10) {
             if state.isRunning || state.isRecording {
                 Button {
@@ -150,6 +160,12 @@ struct CameraView: View {
                 } else {
                     FormatMenu(camera: camera)
                 }
+                #if DEBUG
+                if wide, guide.offersScene(state), let goal = guide.sceneGoal {
+                    Spacer()
+                    SceneHint(goal: goal, cue: guide.sceneCue(state), sky: $guide.preferSky)
+                }
+                #endif
                 Spacer()
                 Button { grid.toggle() } label: {
                     Image(systemName: "grid").foregroundStyle(grid ? Color.mint : .white)
@@ -193,9 +209,14 @@ struct CameraView: View {
 
     private func live(wide: Bool) -> some View {
         ZStack {
-            ViewfinderFeed(camera: camera, guide: guide, grid: grid, diagnostic: diagnostic) { point in
+            let feed = ViewfinderFeed(camera: camera, guide: guide, grid: grid, diagnostic: diagnostic) { point in
                 guide.reset(camera, active: running, motionAllowed: motionAllowed, seed: point)
             }
+            if state.mode == .photo, let size = state.photoSize, size.width > 0, size.height > 0 {
+                let ratio = CGFloat(max(size.width, size.height)) / CGFloat(min(size.width, size.height))
+                feed.aspectRatio(wide ? ratio : 1 / ratio, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else { feed }
             if !state.isRunning {
                 Color.black
                 if !state.isRecording { landing }
@@ -203,8 +224,15 @@ struct CameraView: View {
                 VStack(spacing: 6) {
                     if let error = state.errorMessage {
                         notice(error, color: .orange)
+                    } else if !state.photoDirectionMatchesPreview {
+                        notice("照片按手机方向保存 · 旋转界面后恢复引导", color: .yellow)
                     } else if let shownMessage { notice(shownMessage) }
                     else if let review = guide.review.message, guide.enabled, !state.isRecording { notice(review) }
+                    #if DEBUG
+                    if !wide, guide.offersScene(state), let goal = guide.sceneGoal {
+                        SceneHint(goal: goal, cue: guide.sceneCue(state), sky: $guide.preferSky)
+                    }
+                    #endif
                     if state.mode == .video && !state.isRecording { microphone }
                     Spacer(minLength: 0)
                     if guide.enabled && state.canAnalyze {
@@ -214,13 +242,38 @@ struct CameraView: View {
                         if guide.mode == .explore, guide.tracking, !state.isRecording {
                             ExploreStrip(guide: guide, state: state, editing: $intentOpen, wide: wide)
                         }
+                        #if DEBUG
+                        if guide.offersScene(state) && (!wide || guide.sceneGoal == nil) {
+                            HStack(spacing: 5) {
+                                SceneSelector(goal: $guide.sceneGoal)
+                                if guide.sceneGoal == nil { hintBar }
+                            }
+                        } else if !guide.offersScene(state) { hintBar }
+                        #else
                         hintBar
+                        #endif
                     }
+                    if !wide { zoomStrip(wide: false) }
                 }.padding(8)
+                if wide {
+                    zoomStrip(wide: true).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 5)
+                    #if DEBUG
+                    if guide.offersScene(state), guide.sceneGoal != nil {
+                        SceneSelector(goal: $guide.sceneGoal, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 5)
+                    }
+                    #endif
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
+    }
+
+    @ViewBuilder private func zoomStrip(wide: Bool) -> some View {
+        if state.mode == .photo, !state.zoomOptions.isEmpty {
+            PhotoZoomStrip(camera: camera, wide: wide)
+        }
     }
 
     private func notice(_ text: String, color: Color = .white) -> some View {
@@ -267,7 +320,11 @@ struct CameraView: View {
                     guide.reset(camera, active: running, motionAllowed: motionAllowed)
                 }
             } else if !state.isRecording {
-                Text(guide.lost ? "跟踪中断，轻点重选" : "轻点主体")
+                if guide.lost {
+                    Button("跟踪中断 · 重置") {
+                        guide.reset(camera, active: running, motionAllowed: motionAllowed)
+                    }
+                } else { Text("轻点主体") }
             }
             if let cue = guide.advice, !state.isRecording && (!guide.tracking || guide.mode == .quick) {
                 Divider().frame(height: 15)

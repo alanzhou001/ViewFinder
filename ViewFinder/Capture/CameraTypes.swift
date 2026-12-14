@@ -79,7 +79,15 @@ struct PhotoSize: Identifiable, Hashable {
 
 struct CameraState {
     var configurationID: UInt64 = 0
+    // Preview and analysis use the interface orientation. A photo follows gravity.
     var rotationAngle: CGFloat = 90
+    var captureRotationAngle: CGFloat = 90
+    var zoomFactor: Double = 1
+    var zoomSources: [ZoomSource] = []
+    var photoInFlight = false
+    var photoDirectionMatchesPreview: Bool {
+        mode != .photo || (captureRotationAngle - rotationAngle).remainder(dividingBy: 360) == 0
+    }
     var hasAudioInput = false
     var isRunning = false
     var permissionDenied = false
@@ -154,6 +162,9 @@ struct CameraState {
             "存储 本机暂存 · 有仅添加授权时尝试存入相册"
         ]
         if mode == .photo {
+            rows.append("预览 \(rotationAngle)° · 最近配置的成片方向 \(captureRotationAngle)°")
+            rows.append("显示 \(ZoomSource.label(displayZoomFactor)) · 当前镜头 \(ZoomSource.label(zoomFactor))")
+            rows += zoomOptions.map { "\($0.title) · \($0.detail)" }
             rows.append("照片 \(photoFormats.map(\.title).joined(separator: "、"))")
             rows.append("尺寸上限 \(photoSizes.map(\.id).joined(separator: "、"))")
         } else {
