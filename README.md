@@ -2,7 +2,7 @@
 
 iPhone 摄影助手。用目标框和箭头引导构图，用空间门和镜头方向提示引导运镜。曝光、快门、调色和模型建议由摄影者掌控，原片不写入 HUD 或生成内容。
 
-**当前开发版 · 0.4.0（7）**　[自然场景拍照引导](docs/engineering/B06-photo-assistant.md)加入边缘跟踪与重认、同次照片误差报告、具备证据时的单轴转向与稳定反馈、可选 DeepSeek 比较和独立三维预览。201 项模拟器测试通过。包含[横屏半透明参数栏](docs/engineering/B05-landscape-preview.md)。实机精度与现场识别率待核对。
+**当前开发版 · 0.4.0（7）**　[自然场景拍照引导](docs/engineering/B06-photo-assistant.md)加入边缘跟踪与重认、同次照片误差报告、具备证据时的单轴转向与稳定反馈、可选 DeepSeek 比较和独立三维预览。201 项模拟器测试通过，已在 iPhone 18 Pro 上原位升级并启动。包含[横屏半透明参数栏](docs/engineering/B05-landscape-preview.md)。实机精度与现场识别率待核对。
 
 **上一真机版 · 0.3.0（5）**　[照片点选与二维构图](docs/engineering/B04-subject.md)支持选择主体细节、补选和排除、手动画框、拖动落点。相机可用时读取同帧内参。170 项模拟器测试通过，已在 iPhone 18 Pro 上原位更新并启动，实拍效果待核验。
 

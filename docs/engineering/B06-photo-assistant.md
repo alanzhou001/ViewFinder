@@ -26,4 +26,6 @@
 
 模拟器 201 项 XCTest 通过，包含 [5 项主体回归](../../Tests/Guidance/SubjectFeatureTests.swift)、[7 项角度和配准](../../Tests/Guidance/PhotoCalibrationTests.swift)、[3 项新增的同帧内参和异步整链验证](../../Tests/Capture/FrameIntrinsicsTests.swift)、[5 项 DeepSeek 回归](../../Tests/Guidance/DeepSeekComparisonTests.swift) 和 [6 项机位测试](../../Tests/Guidance/PhotoPositionTests.swift)。合成序列由两次独立请求开始，背景左移 6 像素后显示右转约 1.43°，再左移 5 像素并稳定，反馈一次。部分出画后撤销对准。首轮发现边缘缩框影响重认，调整后保留原断言复测。通用 iOS Debug 与 Release 构建通过。
 
+[开发 PR #16](https://github.com/alanzhou001/ViewFinder/pull/16) 的 b48b5a4 已通过开发签名检查。iPhone 18 Pro 由 0.3.0（5）原位升级，设备回读 0.4.0（7）。首次启动遇到锁屏，解锁后成功启动，3 秒后进程仍在。未代按快门、取回素材或操作其他手机。
+
 现场仍需验证首次选中率、重复窗格和遮挡重认、左右横握、锁竖屏、切焦、已知角度与错误方向、预览与原件偏差、深度重投影以及 T02/T06。没有现场试拍结论。若出现错误方向、残留或误认，先关闭助手和重认，保留二维手动取景。需要整版回退时，在私有分支撤销本阶段合并，恢复 B05，不删除用户原件。
