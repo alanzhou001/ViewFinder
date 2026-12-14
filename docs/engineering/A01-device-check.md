@@ -2,9 +2,9 @@
 
 [任务 #1](https://github.com/alanzhou001/ViewFinder/issues/1) · [V3 第 14、20 页](../ViewFinder-Plan-V3.md) · [机型选择与后续验收](ios-capabilities.md)
 
-**待真机验证。** 本轮缺少有效开发签名，尚无签名安装和真机权限记录。部署候选为 iOS 17.0。两类机型都要独立留证。未覆盖的系统版本继续标为待验证。
+**14 Pro 试点已启动。** [0.1.0（2）记录](V3-pilot.md)补充用户完成信任、首次取景预览和构建 2 升级。下文保留 A01 原始基线，试点不计入两类设备通过。部署候选为 iOS 17.0。两类机型都要独立留证。未覆盖的系统版本继续标为待验证。
 
-## 2026-12-14 复测记录
+## 2026-12-14 A01 原始复测记录
 
 从 [0aca67b](https://github.com/alanzhou001/ViewFinder/commit/0aca67bd9330dd3e9b0d6232d1ed9fb92e42a2a9) 导出干净代码快照，使用 Xcode 27.2（27B52）、iOS SDK 27.2、arm64。初始 [0aff616](https://github.com/alanzhou001/ViewFinder/commit/0aff616f199b8ce51d2344c4951fa1a8b32d6481) 没有入口和测试目标。现有 SwiftUI 入口只打开权限检查页。
 
