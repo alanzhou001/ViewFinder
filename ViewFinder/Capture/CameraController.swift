@@ -25,6 +25,14 @@ final class CameraController {
         }
     }
 
+    #if DEBUG
+    // Render the actual controls against a fixture without starting a capture session.
+    convenience init(previewState: CameraState) {
+        self.init()
+        state = previewState
+    }
+    #endif
+
     deinit { engine.perform { $0.stop() } }
 
     func start() { engine.perform { try $0.start() } }

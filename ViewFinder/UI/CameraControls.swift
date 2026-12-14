@@ -3,9 +3,30 @@ import SwiftUI
 
 struct CameraControls: View {
     let camera: CameraController
+    let floating: Bool
+    @State private var collapsed = false
     @State private var selected: Parameter?
     @State private var draft = 0.0
     @State private var version: UInt64 = 0
+
+    init(camera: CameraController, floating: Bool = false) {
+        self.camera = camera
+        self.floating = floating
+    }
+
+    #if DEBUG
+    enum PreviewState { case row, editingISO, collapsed }
+
+    init(previewCamera camera: CameraController, state: PreviewState) {
+        self.init(camera: camera, floating: true)
+        _collapsed = State(initialValue: state == .collapsed)
+        if state == .editingISO {
+            _selected = State(initialValue: .iso)
+            _draft = State(initialValue: camera.state.iso)
+            _version = State(initialValue: camera.state.configurationID)
+        }
+    }
+    #endif
 
     private enum Parameter: String, CaseIterable {
         case bias = "EV", iso = "ISO", shutter = "快门", aperture = "光圈", temperature = "白平衡", focus = "焦点"
@@ -63,11 +84,14 @@ struct CameraControls: View {
 
     var body: some View {
         let state = camera.state
+        let overlay = floating && state.mode == .photo
+        let minimized = overlay && collapsed
         VStack(spacing: 0) {
-            if let selected, let bounds = selected.limits(state), version == state.configurationID {
+            if !minimized, let selected, let bounds = selected.limits(state), version == state.configurationID {
                 HStack(spacing: 6) {
                     Button { self.selected = nil } label: {
-                        Image(systemName: "xmark").frame(width: 38, height: 44)
+                        Image(systemName: "xmark").frame(width: overlay ? 44 : 38, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("取消更改")
                     Text(selected.label(draft))
@@ -82,48 +106,109 @@ struct CameraControls: View {
                 .frame(height: 44)
                 .padding(.horizontal, 6)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(Parameter.allCases, id: \.self) { item in
-                        let range = item.limits(state)
-                        Button {
-                            guard let range else { return }
-                            let value = item.value(state)
-                            draft = value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : range.lowerBound
-                            version = state.configurationID
-                            selected = selected == item ? nil : item
-                        } label: {
-                            VStack(spacing: 2) {
-                                HStack(spacing: 3) {
-                                    Text(item.rawValue)
-                                    if item.locked(state) { Image(systemName: "lock.fill") }
-                                }.font(.caption2)
-                                Text(item.label(item.value(state))).font(.caption.monospacedDigit().weight(.semibold))
-                            }
-                            .foregroundStyle(selected == item || item.locked(state) ? Color.mint : Color.white)
-                            .padding(.horizontal, 7).frame(minWidth: 48, minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .disabled(range == nil).opacity(range == nil ? 0.55 : 1)
+            HStack(spacing: 0) {
+                if overlay {
+                    disclosureButton(state)
+                    if !minimized {
+                        Rectangle().fill(.white.opacity(0.25)).frame(width: 1, height: 24)
+                            .allowsHitTesting(false)
                     }
-                    Button {
-                        selected = nil
-                        camera.resetParameters()
-                    } label: {
-                        Label("自动", systemImage: "lock.open")
-                            .font(.caption).padding(.horizontal, 8).frame(height: 44)
-                    }
-                    .accessibilityLabel("解除参数锁并复位曝光补偿")
-                    .disabled(!state.isRunning || state.isBusy || (!state.hasParameterLock && state.ev == 0))
+                }
+                if !minimized {
+                    parameterRow(state, overlay: overlay)
                 }
             }
             .frame(height: 44)
         }
+        // The caller anchors the bottom edge. Only the visible controls occupy space.
+        .frame(maxWidth: overlay ? (minimized ? 44 : 600) : nil)
         .foregroundStyle(.white)
         .tint(.mint)
         .buttonStyle(.plain)
-        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
+        .background(.black.opacity(overlay ? 0.55 : 0.72),
+                    in: RoundedRectangle(cornerRadius: minimized ? 22 : 14, style: .continuous))
+        .overlay {
+            if minimized { Circle().strokeBorder(.white.opacity(0.3)).allowsHitTesting(false) }
+        }
         .onChange(of: state.configurationID) { _, _ in selected = nil }
+        .onChange(of: overlay) { _, _ in
+            selected = nil
+            collapsed = false
+        }
+    }
+
+    private func disclosureButton(_ state: CameraState) -> some View {
+        Button {
+            selected = nil
+            collapsed.toggle()
+        } label: {
+            Image(systemName: collapsed ? "chevron.up" : "chevron.down")
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .overlay(alignment: .topTrailing) {
+                    if collapsed && state.hasParameterLock {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.mint).padding(5)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(collapsed ? "展开手动参数" : "收起手动参数")
+        .accessibilityValue(state.hasParameterLock ? "有参数已锁定" : "参数未锁定")
+    }
+
+    private func parameterRow(_ state: CameraState, overlay: Bool) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            let row = HStack(spacing: 4) {
+                ForEach(Parameter.allCases, id: \.self) { item in
+                    let range = item.limits(state)
+                    Button {
+                        guard let range else { return }
+                        let value = item.value(state)
+                        draft = value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : range.lowerBound
+                        version = state.configurationID
+                        selected = selected == item ? nil : item
+                    } label: {
+                        VStack(spacing: 2) {
+                            HStack(spacing: 3) {
+                                Text(item.rawValue)
+                                if item.locked(state) { Image(systemName: "lock.fill") }
+                            }.font(.caption2)
+                            Text(item.label(item.value(state))).font(.caption.monospacedDigit().weight(.semibold))
+                        }
+                        .foregroundStyle(selected == item || item.locked(state) ? Color.mint : Color.white)
+                        .padding(.horizontal, overlay ? 4 : 7)
+                        .frame(minWidth: 48, maxWidth: overlay ? .infinity : nil, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .disabled(range == nil).opacity(range == nil ? 0.55 : 1)
+                }
+                Button {
+                    selected = nil
+                    camera.resetParameters()
+                } label: {
+                    Label("自动", systemImage: "lock.open")
+                        .font(.caption).padding(.horizontal, overlay ? 4 : 8)
+                        .frame(maxWidth: overlay ? .infinity : nil).frame(height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("解除参数锁并复位曝光补偿")
+                .disabled(!state.isRunning || state.isBusy || (!state.hasParameterLock && state.ev == 0))
+            }
+            if overlay {
+                row
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .containerRelativeFrame(.horizontal) { available, _ in
+                        let parameters = CGFloat(Parameter.allCases.count)
+                        return max(available, (parameters + 1) * 60 + parameters * 4)
+                    }
+            } else {
+                row
+            }
+        }
+        .frame(height: 44)
     }
 
     private func slider(for item: Parameter, bounds: ClosedRange<Double>) -> some View {
