@@ -10,14 +10,26 @@ struct CropCard: Identifiable {
 @MainActor
 @Observable
 final class GuideController {
-    var enabled = true { didSet { if !enabled { revoke(); planner.cancel() } } }
-    var mode: GuideMode = .guide { didSet { revoke(); planner.cancel() } }
+    var enabled = true { didSet { if !enabled { revoke(); planner.cancel(); deepSeek.cancel() } } }
+    var mode: GuideMode = .guide { didSet { revoke(); planner.cancel(); deepSeek.cancel() } }
     var histogram = false
     var zebra = false
     var level = false
     var canOfferSettings = true { didSet { if !canOfferSettings { revoke() } } }
     var intent = ""
     let planner = FramingPlanner()
+    let calibration = PhotoCalibration()
+    @ObservationIgnored private var usingMotion = false
+    let deepSeek = DeepSeekComparison()
+    private(set) var trackingIssue: String?
+    private var outsideSince: TimeInterval?
+    private(set) var recoveryCount = 0
+    private(set) var clippedCount = 0
+    private(set) var localCount = 0
+
+    var trackingReport: String {
+        "主体 · 局部特征选中 \(localCount) 次 · 部分可见 \(clippedCount) 帧 · 重获 \(recoveryCount) 次\n最近退出原因 · " + (trackingIssue ?? "暂无")
+    }
     let review = ShotReview()
     private(set) var frame: FrameSample?
     private(set) var target = FramingTarget.center
@@ -30,8 +42,8 @@ final class GuideController {
     private(set) var task = UUID()
     private var subject = ""
     private var choosingInitialTarget = false
-    private var intentVersion: UInt64 = 0
-    private var version: UInt64 = 0
+    private(set) var intentVersion: UInt64 = 0
+    private(set) var version: UInt64 = 0
     private var epoch: UInt64 = 0
     private var timing = TimingGate()
     private var rejected: Set<FramingTarget> = []
@@ -56,6 +68,8 @@ final class GuideController {
     }
 
     func updateViewport(_ state: CameraState) {
+        deepSeek.cancel()
+        calibration.invalidate()
         clearTiming()
         cards = []
         planner.cancel()
@@ -77,6 +91,7 @@ final class GuideController {
         guard tracking, !locked, mode != .quick,
               CGRect(x: 0, y: 0, width: 1, height: 1).contains(point) else { return }
         revoke()
+        deepSeek.cancel()
         planner.cancel()
         destination = point
         clearTiming()
@@ -96,6 +111,14 @@ final class GuideController {
         }
         let p = map.display(data.normalizedPrincipalPoint)
         return region + "\n" + data.report + String(format: "\n预览主点 (%.1f, %.1f) pt", p.x, p.y)
+    }
+
+    private var permitsRecovery: Bool {
+        #if DEBUG
+        allowRecovery
+        #else
+        false
+        #endif
     }
 
     #if DEBUG
@@ -132,6 +155,7 @@ final class GuideController {
 
     func reset(_ camera: CameraController, active: Bool, motionAllowed: Bool, selection: SubjectSelection? = nil, preserve: Bool = false) {
         revoke()
+        deepSeek.cancel()
         epoch &+= 1
         let generation = epoch
         let state = camera.state
@@ -148,6 +172,9 @@ final class GuideController {
         #if DEBUG
         if prior == nil { activeScene = nil }
         #endif
+        if !active || !enabled || version != state.configurationID || state.mode != .photo || mode == .quick {
+            calibration.invalidate()
+        }
         version = state.configurationID
         if prior == nil {
             resetSubject()
@@ -170,11 +197,19 @@ final class GuideController {
             camera.setFrameHandler(nil)
             return
         }
-        if level && motionAllowed && motion.isDeviceMotionAvailable {
-            motion.deviceMotionUpdateInterval = 0.1
+        let checking = enabled && calibration.enabled && state.mode == .photo && mode != .quick
+        usingMotion = motionAllowed && motion.isDeviceMotionAvailable
+        if (level || checking) && usingMotion {
+            motion.deviceMotionUpdateInterval = checking ? 0.01 : 0.1
             motion.startDeviceMotionUpdates(to: .main) { [weak self] sample, _ in
                 guard let self, self.epoch == generation else { return }
-                self.roll = sample.flatMap { MotionReading.rollDegrees(x: $0.gravity.x, y: $0.gravity.y) }
+                if self.level { self.roll = sample.flatMap { MotionReading.rollDegrees(x: $0.gravity.x, y: $0.gravity.y) } }
+                if checking, let sample {
+                    let rate = sample.rotationRate, a = sample.userAcceleration
+                    self.calibration.addMotion(.sample(time: sample.timestamp, x: rate.x, y: rate.y, z: rate.z,
+                                                       acceleration: hypot(hypot(a.x, a.y), a.z),
+                                                       rotation: Double(state.rotationAngle)))
+                }
             }
         }
         if enabled {
@@ -220,13 +255,16 @@ final class GuideController {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
                 guard let self, generation == self.epoch else { return }
+                self.calibration.expire(at: FrameSample.now)
                 if let time = self.selectedAt, !SubjectIdentity.current(time, at: FrameSample.now) {
+                    self.trackingIssue = "首次识别超过 200 ms"
                     self.resetSubject()
                     self.lost = true
                 }
                 if let frame = self.frame, !frame.fresh(at: FrameSample.now) {
-                    if !self.subject.isEmpty { self.lost = true; self.resetSubject() }
+                    if !self.subject.isEmpty { self.trackingIssue = "分析帧超时"; self.lost = true; self.resetSubject() }
                     self.revoke()
+                    self.calibration.resetTarget()
                     self.frame = nil
                     self.advice = nil
                 }
@@ -243,6 +281,8 @@ final class GuideController {
         activeAnalyzer?.cancelSelection()
         revoke()
         planner.cancel()
+        deepSeek.cancel()
+        outsideSince = nil
         subject = ""
         intent = ""
         task = UUID()
@@ -259,6 +299,7 @@ final class GuideController {
     }
 
     private func clearTiming() {
+        calibration.resetTarget()
         timing = TimingGate()
         previousPulse = -1
         pulse = false
@@ -267,10 +308,16 @@ final class GuideController {
     private func receive(_ sample: FrameSample, state: CameraState) {
         guard sample.fresh(at: FrameSample.now), sample.time > (frame?.time ?? -1) else { return }
         if let time = selectedAt, !SubjectIdentity.current(time, at: FrameSample.now) {
+            trackingIssue = "首次识别超过 200 ms"
             resetSubject()
             lost = true
         }
-        if sample.lost, !subject.isEmpty { resetSubject(); lost = true }
+        let wasRecovering = frame?.observation?.recovering == true
+        if sample.lost, !subject.isEmpty {
+            trackingIssue = sample.observation?.failureReason ?? "未能确认主体"
+            resetSubject()
+            lost = true
+        }
         // After a gap an old tracker may emit a result. Never let it restore the old subject.
         if sample.rect != nil && subject.isEmpty {
             var clean = sample
@@ -278,6 +325,13 @@ final class GuideController {
             clean.observation = nil
             frame = clean
         } else { frame = sample }
+        defer {
+            deepSeek.observe(self, state: state)
+            if enabled, mode != .quick, let frame, calibration.enabled {
+                calibration.update(frame, state: state, viewport: viewport, task: task, aim: aim,
+                                   motionAllowed: usingMotion, tracking: tracking)
+            }
+        }
         guard enabled else { return }
         let currentAdvice = state.isRecording ? nil : state.advice(for: sample)
         if advice != currentAdvice { revoke() }
@@ -285,18 +339,34 @@ final class GuideController {
         guard let rect = frame?.rect, let map = sample.mapping(viewport: viewport, mirrored: false) else {
             clearTiming()
             if !cards.isEmpty { cards = [] }
-            if sample.observation?.recovering == true { revoke(); planner.cancel() }
+            if sample.observation?.recovering == true { revoke(); planner.cancel(); deepSeek.cancel() }
             return
         }
+        if sample.observation?.partial == true { clippedCount += 1 }
+        if selectedAt != nil && sample.observation?.usesLocalFeatures == true { localCount += 1 }
         selectedAt = nil
         let anchor = map.composition(sample.observation?.anchor ?? CGPoint(x: rect.midX, y: rect.midY))
         guard CGRect(x: 0, y: 0, width: 1, height: 1).contains(anchor) else {
-            resetSubject()
-            lost = true
-            frame?.rect = nil
-            frame?.observation = nil
+            if outsideSince == nil { outsideSince = sample.time }
+            if state.mode == .photo, permitsRecovery, sample.time - (outsideSince ?? sample.time) <= 0.8 {
+                frame?.rect = nil
+                frame?.observation = SubjectObservation(recovering: true)
+                cards = []
+                clearTiming()
+                revoke()
+                planner.cancel()
+                deepSeek.cancel()
+            } else {
+                trackingIssue = "锚点移出可见画幅"
+                resetSubject()
+                lost = true
+                frame?.rect = nil
+                frame?.observation = nil
+            }
             return
         }
+        outsideSince = nil
+        if wasRecovering { recoveryCount += 1 }
         let candidates = choices
         if choosingInitialTarget {
             choosingInitialTarget = false
@@ -331,6 +401,7 @@ final class GuideController {
     }
 
     func changeIntent() {
+        deepSeek.cancel()
         planner.cancel()
         intentVersion &+= 1
         task = UUID()
@@ -340,6 +411,7 @@ final class GuideController {
         guard tracking else { return }
         revoke()
         correction = nil
+        deepSeek.cancel()
         locked.toggle()
         planner.cancel()
     }
@@ -348,6 +420,7 @@ final class GuideController {
         guard !locked, tracking, !rejected.contains(id) else { return }
         planner.cancel()
         revoke()
+        deepSeek.cancel()
         target = id
         destination = nil
         clearTiming()
@@ -356,6 +429,7 @@ final class GuideController {
     func reject(_ id: FramingTarget) {
         guard !locked else { return }
         planner.cancel()
+        deepSeek.cancel()
         rejected.insert(id)
         cards.removeAll { $0.id == id }
         if choices.isEmpty { resetSubject(); lost = true; frame = nil; return }

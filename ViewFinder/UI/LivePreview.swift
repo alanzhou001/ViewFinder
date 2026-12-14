@@ -192,6 +192,13 @@ struct ViewfinderFeed: View {
                    let mapping, let observation = frame.observation {
                     SubjectHUD(mapping: mapping, observation: observation,
                                aim: guide.mode == .quick ? nil : guide.aim, locked: guide.locked)
+                    #if DEBUG
+                    if guide.mode != .quick, !observation.partial, !observation.recovering,
+                       guide.calibration.accepts(state, frame: frame, viewport: size) {
+                        PhotoTurnHUD(turn: guide.calibration.turn, aligned: guide.calibration.aligned,
+                                     target: mapping.displayTarget(guide.aim))
+                    }
+                    #endif
                 }
                 if let draft, draft.task == guide.task, draft.configuration == state.configurationID,
                    !draft.movingAim, !state.isZooming {
@@ -235,6 +242,7 @@ struct ViewfinderFeed: View {
                 }, onHold: state.mode == .photo && guide.enabled && !guide.locked ? hold : nil)
             }
         }.clipped()
+        .sensoryFeedback(.success, trigger: guide.calibration.feedback)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { guide.viewport = $0 }
         .onChange(of: guide.task) { _, _ in draft = nil }
         .onChange(of: guide.viewport) { _, _ in draft = nil }

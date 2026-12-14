@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum CameraPage: String, Identifiable {
-    case permissions, history, editor, report, lab
+    case permissions, history, editor, report, lab, position
     var id: String { rawValue }
 }
 
@@ -52,7 +52,7 @@ struct CameraView: View {
     private var running: Bool { state.isRunning && phase == .active && page == nil && pendingPage == nil }
     private var motionAllowed: Bool { permissions.status(for: .motion) == .authorized }
     private var physicalShutterEnabled: Bool {
-        running && state.mode == .photo && state.canCapture && !intentOpen &&
+        running && state.mode == .photo && state.canCapture && !intentOpen && !guide.deepSeek.reviewing &&
             advice == nil && !mutePrompt && permissions.status(for: .camera) == .authorized
     }
     private var feedKey: FeedKey {
@@ -101,7 +101,7 @@ struct CameraView: View {
                 permissions.enterBackground()
                 guide.reset(camera, active: false, motionAllowed: false)
                 camera.stop()
-            default: guide.revoke(); guide.planner.cancel()
+            default: guide.calibration.resetTarget(); guide.revoke(); guide.planner.cancel(); guide.deepSeek.cancel()
             }
         }
         .onChange(of: feedKey, initial: true) { previous, key in
@@ -112,6 +112,9 @@ struct CameraView: View {
             guide.reset(camera, active: key.running, motionAllowed: key.motion, preserve: preserve)
         }
         #if DEBUG
+        .onChange(of: guide.calibration.enabled) { _, _ in
+            guide.reset(camera, active: running, motionAllowed: motionAllowed, preserve: true)
+        }
         .onChange(of: guide.allowRecovery) { _, _ in
             guide.reset(camera, active: running, motionAllowed: motionAllowed)
         }
@@ -124,7 +127,7 @@ struct CameraView: View {
                 guide.updateViewport(state)
             }
         }
-        .onChange(of: state.isRecording) { _, _ in guide.planner.cancel(); intentOpen = false; advice = nil }
+        .onChange(of: state.isRecording) { _, _ in guide.planner.cancel(); guide.deepSeek.cancel(); intentOpen = false; advice = nil }
         .onChange(of: state.statusMessage) { _, message in shownMessage = message }
         .task(id: shownMessage) {
             guard shownMessage != nil else { return }
@@ -136,6 +139,12 @@ struct CameraView: View {
             case .history: OriginalsView()
             case .editor: DevelopView()
             case .report: reportView
+            case .position:
+                #if DEBUG
+                PhotoPositionView()
+                #else
+                EmptyView()
+                #endif
             case .lab:
                 #if DEBUG
                 SpatialLabView()
@@ -198,7 +207,7 @@ struct CameraView: View {
             if state.isRunning || state.isRecording {
                 Button {
                     guide.enabled.toggle()
-                    if !guide.enabled { guide.intent = ""; guide.planner.cancel() }
+                    if !guide.enabled { guide.intent = ""; guide.planner.cancel(); guide.deepSeek.cancel() }
                 } label: {
                     Text("AI").font(.headline.bold()).foregroundStyle(guide.enabled ? Color.mint : .secondary)
                         .frame(width: 42, height: 32)
@@ -239,16 +248,34 @@ struct CameraView: View {
                     Toggle("高光斑马纹", isOn: $guide.zebra)
                     if motionAllowed { Toggle("水平仪", isOn: $guide.level) }
                     else { Button("设置水平仪权限") { open(.permissions) }.disabled(state.isRecording) }
+                    #if DEBUG
+                    if state.mode == .photo, state.lens?.isFront == false {
+                        Button("三维机位助手 · 独立预览", systemImage: "viewfinder") {
+                            guard state.mode == .photo, state.lens?.isFront == false, !state.isBusy,
+                                  !state.hasParameterLock, !state.photoInFlight,
+                                  permissions.status(for: .camera) == .authorized else { return }
+                            open(.position)
+                        }.disabled(state.hasParameterLock || state.isBusy || state.photoInFlight || state.lens?.title != "主摄")
+                    }
+                    #endif
                     Toggle("允许确认后应用参数", isOn: $guide.canOfferSettings)
                     #if DEBUG
                     if state.mode == .photo {
-                        Toggle("短遮挡重检实验", isOn: $guide.allowRecovery)
+                        Toggle("短暂出画重识别", isOn: $guide.allowRecovery)
+                        Toggle("自动标定助手", isOn: Binding(get: { guide.calibration.enabled },
+                            set: { guide.calibration.enabled = $0 }))
+                            .disabled(!guide.enabled || guide.mode == .quick)
+                        Button("标定与跟踪报告", systemImage: "scope") {
+                            report = guide.calibration.report + "\n\n" + guide.geometryReport(state) + "\n" + guide.trackingReport
+                            open(.report)
+                        }
                     }
                     Toggle("原片隔离测试色标", isOn: $diagnostic)
                     #endif
                     Divider()
                     Button("当前设备能力", systemImage: "list.bullet.rectangle") {
                         report = state.capabilityReport + "\n" + guide.geometryReport(state) + "\n\n" + camera.metricsReport + "\n本次进程端侧规划请求 \(guide.planner.requestCount) 次"
+                        report += "\n\n" + guide.trackingReport + "\n" + guide.calibration.report
                         open(.report)
                     }.disabled(state.isRecording)
                 }
@@ -317,6 +344,16 @@ struct CameraView: View {
                     if state.mode == .video && !state.isRecording { microphone }
                     Spacer(minLength: 0)
                     if guide.enabled && state.canAnalyze {
+                        if state.mode == .photo, guide.calibration.enabled, guide.mode != .quick,
+                           guide.calibration.turn == nil, !guide.calibration.aligned {
+                            Text(guide.calibration.status)
+                                .font(.caption.weight(.medium)).foregroundStyle(.white)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(.black.opacity(0.60), in: Capsule())
+                                .padding(.horizontal, wide ? 74 : 5)
+                                .allowsHitTesting(false)
+                        }
                         if state.lens?.isFront == true && guide.tracking && !wide {
                             notice("镜像预览 · 左右以原片为准")
                         }
@@ -432,7 +469,9 @@ struct CameraView: View {
                 if let correction = guide.correction {
                     Button(correction == .include ? "点选补充处 · 取消" : "点选排除处 · 取消") { guide.correction = nil }
                 } else if state.mode == .photo && !guide.locked {
-                    Text("长按移落点").foregroundStyle(.cyan).lineLimit(1)
+                    Text(guide.frame?.observation?.partial == true ? "部分出画" :
+                         guide.frame?.observation?.usesLocalFeatures == true ? "局部特征" : "长按移落点")
+                        .foregroundStyle(.cyan).lineLimit(1)
                 }
                 Button(guide.locked ? "解锁" : "固定", systemImage: guide.locked ? "lock.fill" : "lock.open") {
                     guide.toggleLock()
@@ -547,10 +586,12 @@ struct CameraView: View {
     private func takePhoto() {
         guard running, state.mode == .photo, state.canCapture else { return }
         guide.revoke()
+        let probe = guide.enabled && guide.mode != .quick ?
+            guide.calibration.prepare(guide.frame, state: state, viewport: guide.viewport) : nil
         camera.shutter(intent: CaptureIntent(task: guide.task, mode: guide.mode,
                                              target: guide.tracking && guide.destination == nil ? guide.target : nil,
-                                             enabled: guide.enabled, locked: guide.locked))
-        guide.planner.cancel()
+                                             enabled: guide.enabled, locked: guide.locked), calibration: probe)
+        guide.planner.cancel(); guide.deepSeek.cancel()
         intentOpen = false
     }
 
@@ -561,7 +602,7 @@ struct CameraView: View {
             if state.mode == .photo { takePhoto(); return }
             guide.revoke()
             camera.startRecording()
-            guide.planner.cancel()
+            guide.planner.cancel(); guide.deepSeek.cancel()
             intentOpen = false
         } label: {
             ZStack {
@@ -626,6 +667,8 @@ struct CameraView: View {
     private func open(_ destination: CameraPage) {
         guard !state.isRecording, page == nil, pendingPage == nil else { return }
         guide.revoke()
+        guide.deepSeek.cancel()
+        guide.calibration.invalidate()
         pendingPage = destination
         camera.stopForHandoff {
             page = destination

@@ -51,6 +51,7 @@ final class FramingPlanner {
     @ObservationIgnored private var starts = [TimeInterval]()
     @ObservationIgnored private var automaticTasks = Set<UUID>()
     @ObservationIgnored private var manualTasks = Set<UUID>()
+    @ObservationIgnored private var externalOwner: UUID?
 
     private(set) var suggestion: FramingTarget?
     private(set) var message: String?
@@ -58,6 +59,22 @@ final class FramingPlanner {
     private(set) var requestCount = 0
 
     var isAvailable: Bool { hasCapacity() && ranker.isAvailable }
+
+    // A user-approved comparison shares the same manual request and rolling
+    // budget as the on-device planner. It does not require a local model.
+    func reserveExternal(taskID: UUID, owner: UUID) -> Bool {
+        let time = now()
+        starts.removeAll { time - $0 >= 60 }
+        guard time.isFinite, externalOwner == nil, worker == nil, !isPlanning, hasCapacity(),
+              starts.count < 3, manualTasks.insert(taskID).inserted else { return false }
+        starts.append(time)
+        externalOwner = owner
+        return true
+    }
+
+    func releaseExternal(owner: UUID) {
+        if externalOwner == owner { externalOwner = nil }
+    }
 
     init(ranker: any FramingRanker = OnDeviceFramingRanker(),
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -132,7 +149,7 @@ final class FramingPlanner {
         }
         starts.removeAll { time - $0 >= 60 }
         let id = request.context.taskID
-        guard starts.count < 3, !manualTasks.contains(id),
+        guard externalOwner == nil, starts.count < 3, !manualTasks.contains(id),
               !request.automatic || !automaticTasks.contains(id) else {
             message = "本轮比较次数已用完，保留本地方案"
             return false
