@@ -26,8 +26,12 @@ extension CameraEngine {
         return format.hasRAW
     }
 
+    func availablePhotoFormats(_ device: AVCaptureDevice) -> [PhotoFormat] {
+        PhotoFormat.allCases.filter { supports($0, device: device) }
+    }
+
     func preparePhoto(_ device: AVCaptureDevice) throws {
-        state.photoFormats = PhotoFormat.allCases.filter { supports($0, device: device) }
+        state.photoFormats = availablePhotoFormats(device)
         state.photoSizes = device.activeFormat.supportedMaxPhotoDimensions
             .filter { $0.width != 5712 || $0.height != 4284 }
             .map(PhotoSize.init).sorted { $0.width < $1.width }
@@ -41,6 +45,8 @@ extension CameraEngine {
 
     func setPhoto(format: PhotoFormat? = nil, size: PhotoSize? = nil) throws {
         guard state.isRunning, state.mode == .photo, pendingPhotos.isEmpty,
+              let device = input?.device, device.videoZoomFactor == state.zoomFactor,
+              supports(format ?? state.photoFormat, device: device),
               state.photoFormats.contains(format ?? state.photoFormat),
               let selected = size ?? state.photoSize, state.photoSizes.contains(selected)
         else { throw CameraError("此时无法选择该照片格式或尺寸。") }
@@ -54,12 +60,14 @@ extension CameraEngine {
     func takePhoto(timing: inout CaptureTiming) throws {
         guard state.mode == .photo, state.canCapture, !rotationPending, let device = input?.device,
               AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
-              photo.connection(with: .video)?.isActive == true,
+              device.uniqueID == state.lens?.id, device.videoZoomFactor == state.zoomFactor,
+              !device.isRampingVideoZoom, photo.connection(with: .video)?.isActive == true,
               let size = state.photoSize, device.activeFormat.supportedMaxPhotoDimensions.contains(where: {
                   $0.width == size.dimensions.width && $0.height == size.dimensions.height
               }), supports(state.photoFormat, device: device)
         else { throw CameraError("拍摄条件已变化，请检查相机、格式及权限。") }
         guard photo.captureReadiness == .ready else { throw CameraError("相机正在处理，请稍后重试。") }
+        try refreshPhotoOrientation()
         let format = state.photoFormat
         let processed = format.processedCodec.map { [AVVideoCodecKey: $0.rawValue] }
         let settings: AVCapturePhotoSettings
@@ -88,6 +96,7 @@ extension CameraEngine {
             }
         }
         pendingPhotos.insert(id)
+        state.photoInFlight = true
         state.statusMessage = "正在保存照片…"
         timing.submitted = CaptureMetrics.now
         photo.capturePhoto(with: settings, delegate: writer)
@@ -131,7 +140,7 @@ extension CameraEngine {
             format: format, requiresAudio: format == nil && !state.isMuted, requestID: requestID,
             expectedProfile: format == nil ? state.movieProfile : nil,
             expectedCodec: format == nil ? state.movieCodec : nil,
-            expectedRotationDegrees: Double(state.rotationAngle),
+            expectedRotationDegrees: Double(state.captureRotationAngle),
             staged: { [weak self] in self?.perform { try $0.staged(id) } },
             started: { [weak self] in
                 self?.perform { engine in
@@ -169,6 +178,7 @@ extension CameraEngine {
             state.recordingStarted = nil
             stopRequested = false
         } else if pendingPhotos.remove(id) == nil { return }
+        state.photoInFlight = !pendingPhotos.isEmpty
         guard recordingID == nil, pendingPhotos.isEmpty else { return }
         if !wantsRunning { stop() }
         else if !state.isRunning, !session.isInterrupted { try start() }

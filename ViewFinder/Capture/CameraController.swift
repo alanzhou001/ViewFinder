@@ -51,8 +51,13 @@ final class CameraController {
         engine.perform { engine in
             var timing = press
             defer { engine.note(.attempt(timing)) }
-            guard engine.state.configurationID == timing.group.version else {
+            engine.finishZoom()
+            guard engine.state.configurationID == timing.group.version ||
+                    engine.zoomPreviousVersion == timing.group.version else {
                 throw CameraError("取景配置已改变，请确认后重新拍摄。")
+            }
+            if engine.state.configurationID != timing.group.version {
+                timing = CaptureTiming(pressed: press.pressed, intent: press.intent, state: engine.state)
             }
             try engine.takePhoto(timing: &timing)
         }
@@ -62,6 +67,17 @@ final class CameraController {
     func setOrientation(_ orientation: UIInterfaceOrientation) {
         engine.perform { try $0.rotate(to: orientation) }
     }
+    func bindPreviewLayer(_ layer: AVCaptureVideoPreviewLayer) {
+        engine.perform { [weak layer] engine in
+            guard let layer else { return }
+            engine.previewLayer = layer
+            if #available(iOS 27.0, *) { return }
+            guard engine.state.mode == .photo, engine.state.isRunning,
+                  let device = engine.input?.device else { return }
+            engine.monitorRotation(on: device)
+            try engine.rotationChanged()
+        }
+    }
     func setFrameHandler(_ handler: CameraFrameHandler?) {
         engine.perform { $0.updateHandler(handler) }
     }
@@ -69,8 +85,24 @@ final class CameraController {
         engine.perform { try $0.change { $0.mode = mode } }
     }
     func selectLens(_ lens: CameraLens) {
-        engine.perform { try $0.change { $0.lens = lens } }
+        let version = state.configurationID
+        engine.perform { engine in
+            guard engine.state.configurationID == version, engine.state.lenses.contains(lens) else {
+                throw CameraError("镜头选项已失效，请重新选择。")
+            }
+            try engine.change {
+                $0.lens = lens
+                $0.zoomFactor = 1
+            }
+        }
     }
+    func selectZoom(_ option: ZoomOption) {
+        engine.perform { try $0.selectZoom(option) }
+    }
+    func zoom(_ gesture: ZoomGesture, scale: Double, ended: Bool) {
+        engine.enqueueZoom(gesture, scale: scale, ended: ended)
+    }
+    func cancelZoom(_ gesture: ZoomGesture) { engine.cancelZoom(gesture) }
     func setMuted(_ muted: Bool) {
         engine.perform { try $0.change { $0.isMuted = muted } }
     }
@@ -151,6 +183,7 @@ private final class CameraWriteProtection {
 
 // A new delegate for each mapping keeps queued frames tagged with their original version.
 private final class FrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    private let earliest = FrameSample.now
     let version: UInt64
     let handler: CameraFrameHandler
 
@@ -161,6 +194,7 @@ private final class FrameReceiver: NSObject, AVCaptureVideoDataOutputSampleBuffe
 
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
+        guard CMSampleBufferGetPresentationTimeStamp(buffer).seconds >= earliest else { return }
         handler(buffer, version)
     }
 }
@@ -171,6 +205,9 @@ final class CameraEngine: @unchecked Sendable {
     enum LockRecovery { case normal, awaitingReset, resetOnStart }
     var lockRecovery = LockRecovery.normal
     let session = AVCaptureSession()
+    let photoHardware = PhotoHardwareControl()
+    var activeZoom: ZoomGesture?
+    var zoomPreviousVersion: UInt64?
     var publish: (CameraState) -> Void = { _ in }
     var note: (CaptureMetrics.Event) -> Void = { _ in }
     var state = CameraState()
@@ -188,6 +225,9 @@ final class CameraEngine: @unchecked Sendable {
     var thumbnailHandler: ((Int64, CGImage) -> Void)?
     var thumbnailSequence: Int64 = 0
     var orientation: UIInterfaceOrientation = .portrait
+    weak var previewLayer: AVCaptureVideoPreviewLayer?
+    var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    var rotationObservers: [NSKeyValueObservation] = []
     var rotationPending = false
     private var receiver: FrameReceiver?
     private var handler: CameraFrameHandler?
@@ -210,6 +250,8 @@ final class CameraEngine: @unchecked Sendable {
                 afterWrites.removeAll()
                 callbacks.forEach { $0() }
             }
+            state.isZooming = activeZoom != nil
+            photoHardware.sync(self, queue: queue)
             publish(state)
         }
     }
@@ -227,13 +269,17 @@ final class CameraEngine: @unchecked Sendable {
     }
 
     func invalidateFrames() {
+        activeZoom?.close()
+        activeZoom = nil
+        zoomPreviousVersion = nil
         state.configurationID &+= 1
         state.canAnalyze = false
         updateHandler(handler)
     }
 
     func enableFrames() {
-        state.canAnalyze = state.isRunning && analysis.connection(with: .video)?.isActive == true
+        state.canAnalyze = state.isRunning && state.photoDirectionMatchesPreview && !rotationPending
+            && analysis.connection(with: .video)?.isActive == true
             && analysis.connection(with: .video)?.isEnabled == true
         updateHandler(handler)
     }
@@ -261,8 +307,16 @@ final class CameraEngine: @unchecked Sendable {
             deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera],
             mediaType: .video, position: .unspecified
         ).devices.filter { !$0.isVirtualDevice }
-        state.lenses = devices.map {
-            CameraLens(id: $0.uniqueID, title: $0.localizedName, isFront: $0.position == .front)
+        state.lenses = devices.map { device in
+            let title: String
+            switch (device.position, device.deviceType) {
+            case (.back, .builtInWideAngleCamera): title = "主摄"
+            case (.back, .builtInUltraWideCamera): title = "超广角"
+            case (.back, .builtInTelephotoCamera): title = "长焦"
+            case (.front, .builtInWideAngleCamera): title = "前置"
+            default: title = device.localizedName
+            }
+            return CameraLens(id: device.uniqueID, title: title, isFront: device.position == .front)
         }
         if state.lens == nil {
             let main = devices.first { $0.deviceType == .builtInWideAngleCamera && $0.position == .back }
@@ -279,6 +333,7 @@ final class CameraEngine: @unchecked Sendable {
             clock.setEventHandler { [weak self] in
                 guard let self, self.state.isRunning, let device = self.input?.device else { return }
                 self.readParameters(device)
+                self.photoHardware.sync(self, queue: self.queue)
                 self.publish(self.state)
             }
             clock.resume()
@@ -287,6 +342,7 @@ final class CameraEngine: @unchecked Sendable {
     }
 
     func stop() {
+        photoHardware.detach()
         wantsRunning = false
         invalidateFrames()
         state.isRunning = false
@@ -296,6 +352,8 @@ final class CameraEngine: @unchecked Sendable {
         // Keep the session alive until AVFoundation finishes any in-flight file.
         guard recordingID == nil, pendingPhotos.isEmpty else { return }
         if session.isRunning { session.stopRunning() }
+        rotationObservers.removeAll()
+        rotationCoordinator = nil
         if !handoffs.isEmpty {
             configure {
                 session.outputs.forEach(session.removeOutput)

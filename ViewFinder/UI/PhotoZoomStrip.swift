@@ -1,0 +1,45 @@
+import SwiftUI
+
+struct PhotoZoomStrip: View {
+    let camera: CameraController
+    let wide: Bool
+
+    var body: some View {
+        let state = camera.state
+        let layout = wide ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 2))
+        let options = state.zoomOptions
+        layout {
+            if !options.contains(where: \.isSelected) {
+                VStack(spacing: 0) {
+                    Text(ZoomSource.label(state.displayZoomFactor))
+                    Text((state.lens?.title ?? "") + "裁切").font(.caption2)
+                }.foregroundStyle(.yellow).frame(width: 48)
+            }
+            ForEach(options) { option in
+                Button {
+                    if !option.isSelected { camera.selectZoom(option) }
+                } label: {
+                    VStack(spacing: 0) {
+                        Text(option.title).font(.footnote.monospacedDigit().bold())
+                        Text(option.subtitle)
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .frame(width: 47, height: wide ? 34 : 40)
+                    .foregroundStyle(option.isSelected ? Color.black : .white)
+                    .background(option.isSelected ? Color.yellow : .clear, in: Capsule())
+                }
+                .disabled(!option.isEnabled)
+                .opacity(option.isEnabled || option.isSelected ? 1 : 0.45)
+                .accessibilityLabel(option.title + " " + option.detail)
+                .accessibilityHint(option.reason ?? "")
+                .accessibilityAddTraits(option.isSelected ? .isSelected : [])
+                .contextMenu {
+                    Text(option.detail)
+                    if let reason = option.reason { Text(reason) }
+                }
+            }
+        }
+        .font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.6)
+        .padding(3).background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 24))
+    }
+}

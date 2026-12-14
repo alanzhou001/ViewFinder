@@ -41,6 +41,29 @@ final class GuideController {
     @ObservationIgnored private var permit: SuggestionPermit?
     @ObservationIgnored private var expiry: Task<Void, Never>?
 
+    #if DEBUG
+    var sceneGoal: SceneGoal?
+    var preferSky = false
+    var viewport = CGSize.zero
+    private var activeScene: SceneRequest?
+
+    func offersScene(_ state: CameraState) -> Bool {
+        enabled && mode != .quick && state.mode == .photo && state.lens?.isFront == false &&
+            state.canAnalyze && state.photoDirectionMatchesPreview && subject.isEmpty && !lost
+    }
+
+    func sceneRequest(_ state: CameraState) -> SceneRequest? {
+        guard offersScene(state), let sceneGoal, viewport.width > 0, viewport.height > 0 else { return nil }
+        return SceneRequest(goal: sceneGoal, viewport: viewport, configuration: state.configurationID)
+    }
+
+    func sceneCue(_ state: CameraState) -> SceneCue? {
+        guard state.isRunning, let activeScene, activeScene == sceneRequest(state),
+              let frame, frame.fresh(at: FrameSample.now) else { return nil }
+        return frame.landscape
+    }
+    #endif
+
     var tracking: Bool { enabled && frame?.rect != nil }
     var choices: [FramingOption] {
         guard let rect = frame?.rect, enabled else { return [] }
@@ -58,6 +81,9 @@ final class GuideController {
         let prior = resuming && frame?.rect != nil ? activeAnalyzer : nil
         let sampleTime = frame?.time
         activeAnalyzer = nil
+        #if DEBUG
+        activeScene = nil
+        #endif
         version = state.configurationID
         if prior == nil {
             resetSubject()
@@ -99,6 +125,12 @@ final class GuideController {
         }
         if enabled, seed != nil, prior == nil { subject = UUID().uuidString }
         let analyzer = prior ?? FrameAnalyzer(seed: enabled ? seed : nil, sampledAt: sampleTime)
+        #if DEBUG
+        if prior == nil {
+            activeScene = sceneRequest(state)
+            analyzer.sceneRequest = activeScene
+        }
+        #endif
         activeAnalyzer = analyzer
         let showCrops = mode == .explore, showZebra = zebra
         camera.setFrameHandler { [weak self, weak camera] sample, configuration in
