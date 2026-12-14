@@ -42,7 +42,7 @@ final class PermissionModelTests: XCTestCase {
             let service = FakePermissions()
             let model = PermissionModel(service: service)
             service.onRequest = { [unowned service] in service.states[$0] = .authorized }
-            await model.request(kind)
+            await model.request(kind)?.value
             XCTAssertEqual(service.requests, [kind])
             XCTAssertEqual(model.status(for: kind), .authorized)
             for other in PermissionKind.allCases where other != kind {
@@ -59,7 +59,7 @@ final class PermissionModelTests: XCTestCase {
             .camera: .denied, .microphone: .authorized, .motion: .unavailable, .photoLibrary: .restricted
         ]
         for kind in PermissionKind.allCases {
-            await model.request(kind)
+            await model.request(kind)?.value
             XCTAssertEqual(model.status(for: kind), service.states[kind])
         }
         XCTAssertTrue(service.requests.isEmpty)
@@ -68,12 +68,12 @@ final class PermissionModelTests: XCTestCase {
     func testUnresolvedRequestCanBeRetriedButDenialCannot() async {
         let service = FakePermissions()
         let model = PermissionModel(service: service)
-        await model.request(.motion)
+        await model.request(.motion)?.value
         XCTAssertEqual(model.status(for: .motion), .failed)
         XCTAssertNil(model.requesting)
         service.onRequest = { [unowned service] in service.states[$0] = .denied }
-        await model.request(.motion)
-        await model.request(.motion)
+        await model.request(.motion)?.value
+        await model.request(.motion)?.value
         XCTAssertEqual(model.status(for: .motion), .denied)
         XCTAssertEqual(service.requests, [.motion, .motion])
     }
@@ -84,11 +84,11 @@ final class PermissionModelTests: XCTestCase {
         service.onRequest = { [unowned model, unowned service] kind in
             guard service.requests.count == 1 else { return }
             XCTAssertEqual(model.requesting, .camera)
-            await model.request(.camera)
-            await model.request(.microphone)
+            await model.request(.camera)?.value
+            await model.request(.microphone)?.value
             service.states[kind] = .authorized
         }
-        await model.request(.camera)
+        await model.request(.camera)?.value
         XCTAssertEqual(service.requests, [.camera])
         XCTAssertEqual(model.status(for: .camera), .authorized)
         XCTAssertNil(model.requesting)
@@ -97,14 +97,33 @@ final class PermissionModelTests: XCTestCase {
     func testActionQueuedBeforeBackgroundDoesNotStartOrReplayOnReturn() async {
         let service = FakePermissions()
         let model = PermissionModel(service: service)
-        let queued = Task { await model.request(.motion) }
+        let queued = model.request(.motion)
+        XCTAssertEqual(model.requesting, .motion)
         model.enterBackground()
-        await queued.value
+        XCTAssertNil(model.request(.camera))
         model.enterForeground()
+        await queued?.value
         XCTAssertTrue(service.requests.isEmpty)
         XCTAssertNil(model.requesting)
-        await model.request(.camera)
+        await model.request(.camera)?.value
         XCTAssertEqual(service.requests, [.camera])
+    }
+
+    func testCancelledTaskCannotClearNewRequestForSamePermission() async {
+        let service = FakePermissions()
+        let model = PermissionModel(service: service)
+        let stale = model.request(.motion)
+        model.enterBackground()
+        model.enterForeground()
+        service.onRequest = { [unowned service, unowned model] kind in
+            await stale?.value
+            XCTAssertEqual(model.requesting, .motion)
+            service.states[kind] = .authorized
+        }
+        await model.request(.motion)?.value
+        XCTAssertEqual(service.requests, [.motion])
+        XCTAssertEqual(model.status(for: .motion), .authorized)
+        XCTAssertNil(model.requesting)
     }
 
     func testCancelDiscardsLateResultUntilFreshForegroundRead() async {
@@ -115,7 +134,7 @@ final class PermissionModelTests: XCTestCase {
             XCTAssertTrue(Task.isCancelled)
             service.states[kind] = .authorized
         }
-        await model.request(.motion)
+        await model.request(.motion)?.value
         XCTAssertNil(model.requesting)
         XCTAssertEqual(model.status(for: .motion), .notDetermined)
         model.refresh()
@@ -132,7 +151,7 @@ final class PermissionModelTests: XCTestCase {
             XCTAssertNil(model.requesting)
             service.states[kind] = .authorized
         }
-        await model.request(.photoLibrary)
+        await model.request(.photoLibrary)?.value
         XCTAssertEqual(model.status(for: .photoLibrary), .denied)
         XCTAssertEqual(service.requests, [.photoLibrary])
     }

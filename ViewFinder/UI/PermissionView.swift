@@ -120,7 +120,7 @@ struct PermissionView: View {
                                 openURL(url) { accepted in settingsFailed = !accepted }
                             }
                         } else {
-                            Task { await model.request(kind) }
+                            model.request(kind)
                         }
                     } label: {
                         Text(action)

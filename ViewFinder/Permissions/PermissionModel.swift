@@ -23,6 +23,7 @@ final class PermissionModel {
     private var statuses: [PermissionKind: PermissionStatus] = [:]
     private(set) var requesting: PermissionKind?
     @ObservationIgnored private var activeTask: Task<Void, Never>?
+    @ObservationIgnored private var requestID: UInt64 = 0
     @ObservationIgnored private var inBackground = false
 
     init(service: any PermissionService) {
@@ -53,31 +54,30 @@ final class PermissionModel {
         refresh()
     }
 
-    func request(_ kind: PermissionKind) async {
-        guard !inBackground, requesting == nil, !Task.isCancelled else { return }
+    // Register the tap synchronously so backgrounding can cancel even an unstarted task.
+    @discardableResult
+    func request(_ kind: PermissionKind) -> Task<Void, Never>? {
+        guard !inBackground, requesting == nil else { return nil }
         let current = service.status(for: kind)
         statuses[kind] = current
-        guard current == .notDetermined else { return }
+        guard current == .notDetermined else { return nil }
 
         requesting = kind
-        let task = Task { [service] in
+        requestID += 1
+        let task = Task { [weak self, service, requestID] in
+            if !Task.isCancelled {
+                await service.request(kind)
+            }
+            // An old system dialog may finish after a new request for the same permission.
+            guard let self, self.requestID == requestID else { return }
+            self.activeTask = nil
+            self.requesting = nil
             guard !Task.isCancelled else { return }
-            await service.request(kind)
+            let result = service.status(for: kind)
+            self.statuses[kind] = result == .notDetermined ? .failed : result
         }
         activeTask = task
-        await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-        // System prompts can outlive the screen and even a subsequent request.
-        guard activeTask == task else { return }
-        activeTask = nil
-        requesting = nil
-        guard !task.isCancelled, !Task.isCancelled else { return }
-
-        let result = service.status(for: kind)
-        statuses[kind] = result == .notDetermined ? .failed : result
+        return task
     }
 
     func cancelRequest() {
