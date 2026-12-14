@@ -17,10 +17,10 @@
             productRefGroup = A00000000000000000000003;
             projectDirPath = "";
             projectRoot = "";
-            targets = (A00000000000000000000005,);
+            targets = (A00000000000000000000005, B00000000000000000000001,);
         };
-        A00000000000000000000002 = { isa = PBXGroup; children = (A00000000000000000000004, A00000000000000000000007, A00000000000000000000016, A00000000000000000000003,); sourceTree = "<group>"; };
-        A00000000000000000000003 = { isa = PBXGroup; children = (A00000000000000000000006,); name = Products; sourceTree = "<group>"; };
+        A00000000000000000000002 = { isa = PBXGroup; children = (A00000000000000000000004, B00000000000000000000002, A00000000000000000000007, A00000000000000000000016, B0000000000000000000000C, A00000000000000000000003,); sourceTree = "<group>"; };
+        A00000000000000000000003 = { isa = PBXGroup; children = (A00000000000000000000006, B00000000000000000000003,); name = Products; sourceTree = "<group>"; };
         A00000000000000000000004 = { isa = PBXFileSystemSynchronizedRootGroup; path = ViewFinder; sourceTree = "<group>"; };
         A00000000000000000000005 = {
             isa = PBXNativeTarget;
@@ -51,6 +51,36 @@
         A00000000000000000000014 = { isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000016; buildSettings = {}; name = Debug; };
         A00000000000000000000015 = { isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000016; buildSettings = {}; name = Release; };
         A00000000000000000000016 = { isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/App.xcconfig; sourceTree = "<group>"; };
+        B00000000000000000000001 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = B00000000000000000000009;
+            buildPhases = (B00000000000000000000004, B00000000000000000000005, B00000000000000000000006,);
+            buildRules = ();
+            dependencies = (B00000000000000000000007,);
+            fileSystemSynchronizedGroups = (B00000000000000000000002,);
+            name = ViewFinderTests;
+            packageProductDependencies = ();
+            productName = ViewFinderTests;
+            productReference = B00000000000000000000003;
+            productType = "com.apple.product-type.bundle.unit-test";
+        };
+        B00000000000000000000002 = { isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
+        B00000000000000000000003 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ViewFinderTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        B00000000000000000000004 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        B00000000000000000000005 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        B00000000000000000000006 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        B00000000000000000000007 = { isa = PBXTargetDependency; target = A00000000000000000000005; targetProxy = B00000000000000000000008; };
+        B00000000000000000000008 = {
+            isa = PBXContainerItemProxy;
+            containerPortal = A00000000000000000000001;
+            proxyType = 1;
+            remoteGlobalIDString = A00000000000000000000005;
+            remoteInfo = ViewFinder;
+        };
+        B00000000000000000000009 = { isa = XCConfigurationList; buildConfigurations = (B0000000000000000000000A, B0000000000000000000000B,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        B0000000000000000000000A = { isa = XCBuildConfiguration; baseConfigurationReference = B0000000000000000000000C; buildSettings = {}; name = Debug; };
+        B0000000000000000000000B = { isa = XCBuildConfiguration; baseConfigurationReference = B0000000000000000000000C; buildSettings = {}; name = Release; };
+        B0000000000000000000000C = { isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Tests.xcconfig; sourceTree = "<group>"; };
     };
     rootObject = A00000000000000000000001;
 }
