@@ -87,15 +87,16 @@ final class ZoomTests: XCTestCase {
         var state = sample()
         state.zoomFactor = 2
         let option = try XCTUnwrap(state.zoomOptions.first)
-        XCTAssertEqual(try state.pinchTarget(by: 0.01, configurationID: 42), 1)
-        XCTAssertEqual(try state.pinchTarget(by: 1.5, configurationID: 42), 3)
-        XCTAssertEqual(try state.pinchTarget(by: 100, configurationID: 42), 6)
+        let pinch = try XCTUnwrap(ZoomGesture(state: state))
+        XCTAssertEqual(pinch.target(by: 0.01), 1)
+        XCTAssertEqual(pinch.target(by: 1.5), 3)
+        XCTAssertEqual(pinch.target(by: 100), 6)
         XCTAssertEqual(state.lens, wide)
         for scale: Double in [0, -1, .nan, .infinity, .greatestFiniteMagnitude] {
-            XCTAssertThrowsError(try state.pinchTarget(by: scale, configurationID: 42))
+            XCTAssertNil(pinch.target(by: scale))
         }
         state.configurationID += 1
-        XCTAssertThrowsError(try state.pinchTarget(by: 2, configurationID: 42))
+        XCTAssertFalse(pinch.matches(state, continuing: false))
         XCTAssertFalse(state.zoomOptions.contains(option))
     }
 
@@ -106,7 +107,7 @@ final class ZoomTests: XCTestCase {
             XCTAssertNil(state.zoomRange)
             XCTAssertEqual(state.zoomOptions.filter(\.isEnabled).map(\.lens), [ultra, wide, tele])
             XCTAssertTrue(state.zoomOptions.filter { !$0.isEnabled }.allSatisfy { $0.reason != nil })
-            XCTAssertThrowsError(try state.pinchTarget(by: 2, configurationID: 42))
+            XCTAssertNil(ZoomGesture(state: state))
         }
         XCTAssertFalse(PhotoFormat.proRAW.requiresUnzoomedSensor)
     }
@@ -118,7 +119,7 @@ final class ZoomTests: XCTestCase {
             state[keyPath: flag] = true
             XCTAssertNil(state.zoomRange)
             XCTAssertFalse(state.zoomOptions.contains(where: \.isEnabled))
-            XCTAssertThrowsError(try state.pinchTarget(by: 2, configurationID: 42))
+            XCTAssertNil(ZoomGesture(state: state))
         }
         var video = sample()
         video.mode = .video
@@ -143,5 +144,144 @@ final class ZoomTests: XCTestCase {
         state.rotationAngle = 0
         state.captureRotationAngle = 360
         XCTAssertTrue(state.photoDirectionMatchesPreview)
+    }
+}
+
+extension ZoomTests {
+    func testContinuousScaleAlwaysUsesTheInitialReadbackIncludingTheLastEvent() throws {
+        var state = sample()
+        state.zoomFactor = 2
+        let pinch = try XCTUnwrap(ZoomGesture(state: state))
+        XCTAssertEqual(pinch.target(by: 1.25), 2.5)
+        state.zoomFactor = 2.499
+        state.configurationID &+= 1
+        state.canAnalyze = false
+        XCTAssertTrue(pinch.matches(state, continuing: true))
+        XCTAssertEqual(pinch.target(by: 2), 4)
+        XCTAssertEqual(pinch.target(by: 3.5), 6)
+        XCTAssertEqual(pinch.target(by: 1.25), 2.5)
+        XCTAssertEqual(pinch.target(by: 0.1), 1)
+        XCTAssertEqual(pinch.target(by: 1), 2)
+        for bad: Double in [.nan, .infinity, -.infinity, 0, -1, .greatestFiniteMagnitude] {
+            XCTAssertNil(pinch.target(by: bad))
+        }
+        pinch.close()
+        XCTAssertFalse(pinch.matches(state, continuing: true))
+        let next = try XCTUnwrap(ZoomGesture(state: state))
+        XCTAssertEqual(try XCTUnwrap(next.target(by: 1.5)), 3.7485, accuracy: 1e-9)
+    }
+
+    func testOnlyOnePendingZoomSampleAndFinalValueCannotBeOverwritten() throws {
+        let pinch = try XCTUnwrap(ZoomGesture(state: sample()))
+        XCTAssertTrue(pinch.offer(1.2, hardware: false, ended: false))
+        for index in 1...500 {
+            XCTAssertFalse(pinch.offer(1 + Double(index) / 500, hardware: false, ended: false))
+        }
+        XCTAssertEqual(pinch.take()?.factor, 2)
+        XCTAssertNil(pinch.take())
+        XCTAssertTrue(pinch.offer(2.2, hardware: false, ended: false))
+        XCTAssertFalse(pinch.offer(1.75, hardware: false, ended: true))
+        XCTAssertFalse(pinch.offer(3, hardware: false, ended: false))
+        XCTAssertFalse(pinch.close(unlessEnding: true))
+        let last = try XCTUnwrap(pinch.take())
+        XCTAssertTrue(last.ended)
+        XCTAssertEqual(last.factor, 1.75)
+        XCTAssertNil(pinch.take())
+        XCTAssertFalse(pinch.offer(4, hardware: false, ended: true))
+    }
+
+    func testHardwareIdleExpiryCannotEndNewerAbsoluteInput() throws {
+        var state = sample()
+        state.zoomFactor = 3
+        let slider = try XCTUnwrap(ZoomGesture(state: state))
+        XCTAssertFalse(slider.offer(0.99, hardware: true, ended: false))
+        XCTAssertFalse(slider.offer(.nan, hardware: true, ended: false))
+        XCTAssertTrue(slider.offer(4, hardware: true, ended: false))
+        let first = try XCTUnwrap(slider.take())
+        XCTAssertTrue(slider.offer(1.75, hardware: true, ended: false))
+        XCTAssertFalse(slider.close(ifLatest: first.serial))
+        let second = try XCTUnwrap(slider.take())
+        XCTAssertEqual(second.factor, 1.75)
+        XCTAssertTrue(second.hardware)
+        XCTAssertTrue(slider.close(ifLatest: second.serial))
+        XCTAssertTrue(slider.isFinished)
+        XCTAssertFalse(slider.offer(1, hardware: true, ended: false))
+    }
+
+    func testGestureIsInvalidatedOnOtherConfigurationsLocksAndPendingPhotos() throws {
+        var state = sample()
+        let pinch = try XCTUnwrap(ZoomGesture(state: state))
+        XCTAssertTrue(pinch.matches(state, continuing: false))
+        XCTAssertFalse(pinch.matches(state, continuing: true))
+        state.configurationID += 1
+        XCTAssertFalse(pinch.matches(state, continuing: false))
+        XCTAssertTrue(pinch.matches(state, continuing: true))
+        for flag in [\CameraState.exposureLocked, \.whiteBalanceLocked, \.focusLocked,
+                     \.permissionDenied, \.isRecording, \.photoInFlight, \.isBusy] {
+            var changed = state
+            changed[keyPath: flag] = true
+            XCTAssertFalse(pinch.matches(changed, continuing: true))
+            XCTAssertNil(ZoomGesture(state: changed))
+        }
+        var switched = state
+        switched.lens = tele
+        XCTAssertFalse(pinch.matches(switched, continuing: true))
+        switched = state
+        switched.photoSize = PhotoSize(CMVideoDimensions(width: 4032, height: 3024))
+        XCTAssertFalse(pinch.matches(switched, continuing: true))
+        switched = state
+        switched.photoFormat = .raw
+        switched.photoFormats = [.raw]
+        XCTAssertNil(ZoomGesture(state: switched))
+        switched = state
+        switched.mode = .video
+        XCTAssertNil(ZoomGesture(state: switched))
+        state.configurationID += 1
+        XCTAssertFalse(pinch.matches(state, continuing: true))
+    }
+
+    func testShutterOrCancellationDropsAnyUnappliedScale() throws {
+        let pinch = try XCTUnwrap(ZoomGesture(state: sample()))
+        XCTAssertTrue(pinch.offer(2, hardware: false, ended: false))
+        XCTAssertTrue(pinch.close())
+        XCTAssertNil(pinch.take())
+        XCTAssertFalse(pinch.offer(3, hardware: false, ended: true))
+        XCTAssertTrue(pinch.isFinished)
+    }
+
+    func testFinishingZoomPreservesShutterVersionOnlyUntilAnotherConfigurationChange() throws {
+        let engine = CameraEngine()
+        engine.state = sample()
+        let first = try XCTUnwrap(ZoomGesture(state: engine.state))
+        engine.invalidateFrames()
+        engine.activeZoom = first
+        engine.zoomPreviousVersion = first.configurationID
+        engine.finishZoom()
+        XCTAssertTrue(first.isFinished)
+        XCTAssertNil(engine.activeZoom)
+        XCTAssertEqual(engine.state.configurationID, 43)
+        XCTAssertEqual(engine.zoomPreviousVersion, 42)
+        let second = try XCTUnwrap(ZoomGesture(state: engine.state))
+        engine.activeZoom = second
+        engine.invalidateFrames()
+        XCTAssertTrue(second.isFinished)
+        XCTAssertNil(engine.activeZoom)
+        XCTAssertNil(engine.zoomPreviousVersion)
+        XCTAssertEqual(engine.state.configurationID, 44)
+    }
+
+    func testSmallZoomQuantizationIsToleratedWhileNativeRemainsExact() {
+        XCTAssertTrue(ZoomSource.matches(2.001, target: 2))
+        XCTAssertTrue(ZoomSource.matches(1, target: 1))
+        XCTAssertFalse(ZoomSource.matches(1.000001, target: 1))
+        XCTAssertFalse(ZoomSource.matches(1.1, target: 1.8))
+        XCTAssertFalse(ZoomSource.matches(.nan, target: 2))
+        XCTAssertFalse(ZoomSource.matches(2, target: .infinity))
+        var telephoto = sample()
+        telephoto.lens = tele
+        telephoto.zoomFactor = 2.004
+        XCTAssertTrue(ZoomSource.matches(telephoto.zoomFactor, target: 2))
+        XCTAssertFalse(telephoto.zoomOptions.contains(where: \.isSelected))
+        XCTAssertEqual(ZoomSource.label(telephoto.displayZoomFactor), ZoomSource.label(8.016))
     }
 }

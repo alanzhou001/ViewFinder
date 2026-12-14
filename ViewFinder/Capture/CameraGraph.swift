@@ -72,6 +72,7 @@ extension CameraEngine {
             audio = try AVCaptureDeviceInput(device: microphone)
         }
 
+        photoHardware.detach()
         invalidateFrames()
         state.isRunning = false
         publish(state)
@@ -178,7 +179,7 @@ extension CameraEngine {
             throw CameraError("相机连接未激活，无法拍摄。")
         }
         if state.mode == .photo {
-            guard abs(Double(device.videoZoomFactor) - state.zoomFactor) < 0.00001,
+            guard ZoomSource.matches(Double(device.videoZoomFactor), target: state.zoomFactor),
                   availablePhotoFormats(device).contains(state.photoFormat) else {
                 throw CameraError("相机启动后未保持照片倍率或格式。")
             }
@@ -263,8 +264,16 @@ extension CameraEngine {
         else { throw CameraError("视频连接不可用。") }
         let physical = coordinator.videoRotationAngleForHorizonLevelCapture
         let preview: CGFloat
+        var layout = PhotoLayout(degrees: 0)
         if #available(iOS 27.0, *) {
-            preview = coordinator.videoRotationAngleRelative(toDeviceOrientation: orientation.cameraOrientation)
+            if state.mode == .photo, let resolved = PhotoLayout.resolve(interface: orientation, capture: physical, angle: {
+                coordinator.videoRotationAngleRelative(toDeviceOrientation: $0.cameraOrientation)
+            }) {
+                layout = resolved
+                preview = physical
+            } else {
+                preview = coordinator.videoRotationAngleRelative(toDeviceOrientation: orientation.cameraOrientation)
+            }
         } else if state.mode == .photo, coordinator.previewLayer != nil {
             preview = coordinator.videoRotationAngleForHorizonLevelPreview
         } else {
@@ -286,6 +295,7 @@ extension CameraEngine {
             if connection.videoRotationAngle != angle { connection.videoRotationAngle = angle }
         }
         state.rotationAngle = preview
+        state.photoLayout = layout
         state.captureRotationAngle = capture
         rotationPending = false
     }
@@ -301,9 +311,7 @@ extension CameraEngine {
             connection.videoRotationAngle = angle
         }
         if state.captureRotationAngle != angle {
-            state.captureRotationAngle = angle
-            invalidateFrames()
-            enableFrames()
+            try rotationChanged()
         }
     }
 }

@@ -79,7 +79,10 @@ struct PhotoSize: Identifiable, Hashable {
 
 struct CameraState {
     var configurationID: UInt64 = 0
-    // Preview and analysis use the interface orientation. A photo follows gravity.
+    // Photo preview, analysis and output share a physical axis when it can be resolved.
+    var photoLayout = PhotoLayout(degrees: 0)
+    var hardwareZoom = HardwareZoomStatus()
+    var isZooming = false
     var rotationAngle: CGFloat = 90
     var captureRotationAngle: CGFloat = 90
     var zoomFactor: Double = 1
@@ -163,6 +166,7 @@ struct CameraState {
         ]
         if mode == .photo {
             rows.append("预览 \(rotationAngle)° · 最近配置的成片方向 \(captureRotationAngle)°")
+            rows.append("取景界面补偿 \(effectiveLayout.degrees)° · 相机控制变焦 \(hardwareZoom.isInstalled ? "已接入" : "未接入")")
             rows.append("显示 \(ZoomSource.label(displayZoomFactor)) · 当前镜头 \(ZoomSource.label(zoomFactor))")
             rows += zoomOptions.map { "\($0.title) · \($0.detail)" }
             rows.append("照片 \(photoFormats.map(\.title).joined(separator: "、"))")

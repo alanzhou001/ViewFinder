@@ -13,6 +13,14 @@ struct ZoomSource {
         factor.formatted(.number.precision(.fractionLength(0...2))) + "×"
     }
 
+    static func matches(_ actual: Double, target: Double) -> Bool {
+        guard actual.isFinite, target.isFinite, actual >= 1, target >= 1 else { return false }
+        // Permit small quantization in the readback, never an approximate Bayer baseline.
+        // The UI and shutter always consume the actual value.
+        if target == 1 { return actual == 1 }
+        return abs(actual - target) <= max(0.005, target * 0.001)
+    }
+
     static func displayBases(ids: [String], switches: [Double], wide: String,
                              multiplier: Double?) -> [String: Double] {
         let steps = [1] + switches
@@ -117,6 +125,7 @@ extension CameraState {
     var zoomOptions: [ZoomOption] {
         guard mode == .photo else { return [] }
         var options: [ZoomOption] = []
+        let currentTitle = ZoomSource.label(displayZoomFactor)
         for (index, source) in zoomSources.enumerated() {
             let nextBase = zoomSources.indices.contains(index + 1) ? zoomSources[index + 1].base : .infinity
             // Prefer each real lens at full field, even when its scale is not a standard preset.
@@ -136,20 +145,15 @@ extension CameraState {
                 if reason == nil, let photoSize, source.supportedSizes?.contains(photoSize) == false {
                     reason = "所选镜头不支持 \(photoSize.title)，请先更改照片尺寸。"
                 }
+                // A tolerated readback difference can become visible after applying a telephoto
+                // display multiplier. Keep the real readout visible when the labels disagree.
+                let selected = lens == source.lens && currentTitle == title && ZoomSource.matches(zoomFactor, target: factor)
                 options.append(.init(lens: source.lens, factor: factor, configurationID: configurationID,
-                    title: title, detail: text, isSelected: lens == source.lens && abs(zoomFactor - factor) < 0.00001,
+                    title: title, detail: text, isSelected: selected,
                     reason: reason))
             }
         }
         return options
-    }
-
-    func pinchTarget(by scale: Double, configurationID version: UInt64) throws -> Double {
-        guard version == configurationID, let range = zoomRange, range.contains(zoomFactor),
-              scale.isFinite, scale > 0, (scale * zoomFactor).isFinite else {
-            throw CameraError("变焦条件已改变，请检查镜头、格式和参数锁。")
-        }
-        return min(range.upperBound, max(range.lowerBound, scale * zoomFactor))
     }
 }
 
@@ -161,6 +165,7 @@ extension CameraEngine {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         try writeZoom(state.zoomFactor, on: device)
+        state.zoomFactor = Double(device.videoZoomFactor)
     }
 
     private func writeZoom(_ factor: Double, on device: AVCaptureDevice) throws {
@@ -171,8 +176,7 @@ extension CameraEngine {
             throw CameraError("镜头或当前格式不支持此倍率。")
         }
         device.videoZoomFactor = CGFloat(factor)
-        guard abs(Double(device.videoZoomFactor) - factor) < 0.00001,
-              factor != 1 || device.videoZoomFactor == 1 else {
+        guard ZoomSource.matches(Double(device.videoZoomFactor), target: factor) else {
             throw CameraError("镜头未保持所选倍率。")
         }
     }
@@ -184,18 +188,19 @@ extension CameraEngine {
         try zoom(to: option.factor, lens: option.lens, version: option.configurationID)
     }
 
-    func zoom(to factor: Double, lens: CameraLens?, version: UInt64) throws {
+    func zoom(to factor: Double, lens: CameraLens?, version: UInt64, gesture: ZoomGesture? = nil) throws {
         guard let lens, state.configurationID == version, state.mode == .photo, state.canCapture,
               session.isRunning, !session.isInterrupted, !rotationPending,
               recordingID == nil, pendingPhotos.isEmpty, lockRecovery == .normal,
               let device = input?.device, state.lens?.id == device.uniqueID, device.isConnected,
               device.videoZoomFactor == state.zoomFactor, !state.hasParameterLock,
+              gesture == nil || (lens == state.lens && gesture?.isFinished == false),
               AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             throw CameraError("取景条件已改变，请重新确认倍率。")
         }
-        readParameters(device)
-        guard !state.hasParameterLock else { throw CameraError("请先解除参数锁。") }
         if lens != state.lens {
+            readParameters(device)
+            guard !state.hasParameterLock else { throw CameraError("请先解除参数锁。") }
             try change {
                 $0.lens = lens
                 $0.zoomFactor = factor
@@ -205,19 +210,32 @@ extension CameraEngine {
         guard factor != state.zoomFactor else { return }
         let previous = state.zoomFactor
         try device.lockForConfiguration()
-        readParameters(device)
-        guard !state.hasParameterLock, state.configurationID == version,
+        let locked = device.exposureMode == .custom || device.exposureMode == .locked
+            || (device.focusMode == .locked && device.isLockingFocusWithCustomLensPositionSupported)
+            || (device.whiteBalanceMode == .locked && device.isLockingWhiteBalanceWithCustomDeviceGainsSupported)
+        guard !locked, !state.hasParameterLock, state.configurationID == version,
+              gesture?.isFinished != true,
               session.isRunning, !session.isInterrupted, device.videoZoomFactor == previous else {
             device.unlockForConfiguration()
             throw CameraError("变焦条件已改变，已取消操作。")
         }
-        invalidateFrames()
+        if gesture == nil || activeZoom !== gesture {
+            invalidateFrames()
+            if let gesture {
+                activeZoom = gesture
+                zoomPreviousVersion = version
+            }
+        }
         do {
             try writeZoom(factor, on: device)
-            let formats = availablePhotoFormats(device)
-            guard formats.contains(state.photoFormat) else { throw CameraError("当前格式不支持此倍率。") }
+            // Bayer eligibility changes when crossing native zoom. Don't re-enumerate
+            // every codec for every non-native position of the same HEIC/JPEG drag.
+            if gesture == nil || previous == 1 || device.videoZoomFactor == 1 || state.photoFormat.hasRAW {
+                let formats = availablePhotoFormats(device)
+                guard formats.contains(state.photoFormat) else { throw CameraError("当前格式不支持此倍率。") }
+                state.photoFormats = formats
+            }
             state.zoomFactor = Double(device.videoZoomFactor)
-            state.photoFormats = formats
             state.errorMessage = nil
             device.unlockForConfiguration()
         } catch {
@@ -227,9 +245,9 @@ extension CameraEngine {
                 stop()
                 throw CameraError("无法恢复原倍率，已暂停取景。")
             }
-            enableFrames()
+            if gesture == nil { enableFrames() }
             throw error
         }
-        enableFrames()
+        if gesture == nil { enableFrames() }
     }
 }

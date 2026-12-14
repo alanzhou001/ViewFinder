@@ -30,6 +30,10 @@ struct CameraView: View {
     private var state: CameraState { camera.state }
     private var running: Bool { state.isRunning && phase == .active && page == nil && pendingPage == nil }
     private var motionAllowed: Bool { permissions.status(for: .motion) == .authorized }
+    private var physicalShutterEnabled: Bool {
+        running && state.mode == .photo && state.canCapture && !intentOpen &&
+            advice == nil && !mutePrompt && permissions.status(for: .camera) == .authorized
+    }
     private var feedKey: FeedKey {
         FeedKey(id: state.configurationID, running: running, analyzing: state.canAnalyze,
                 enabled: guide.enabled, histogram: guide.histogram, zebra: guide.zebra, level: guide.level,
@@ -38,22 +42,20 @@ struct CameraView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let wide = proxy.size.width > proxy.size.height
+            let correction = state.effectiveLayout
+            let size = correction.canvas(in: proxy.size)
+            let wide = size.width > size.height
             VStack(spacing: 0) {
                 topBar(wide: wide)
                 if permissions.status(for: .camera) == .authorized {
-                    if wide {
-                        HStack(spacing: 0) {
-                            VStack(spacing: 0) {
-                                live(wide: true)
-                                if state.isRunning { CameraControls(camera: camera) }
-                            }
-                            if state.isRunning || state.isRecording { controls(wide: true) }
+                    let axis = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                    axis {
+                        VStack(spacing: 0) {
+                            live(wide: wide)
+                            if wide && state.isRunning { CameraControls(camera: camera) }
                         }
-                    } else {
-                        live(wide: false)
                         if state.isRunning || state.isRecording {
-                            controls(wide: false)
+                            controls(wide: wide)
                         }
                     }
                 } else { landing }
@@ -62,7 +64,14 @@ struct CameraView: View {
                         .font(.footnote).foregroundStyle(.secondary).padding(.bottom, 22)
                 }
             }
+            .frame(width: size.width, height: size.height)
+            .rotationEffect(.degrees(Double(correction.degrees)))
+            .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
+        .modifier(PhotoCaptureButtons(enabled: physicalShutterEnabled) {
+            guard physicalShutterEnabled else { return }
+            takePhoto()
+        })
         .background(Color.black.ignoresSafeArea())
         .tint(.mint)
         .preferredColorScheme(.dark)
@@ -271,7 +280,7 @@ struct CameraView: View {
     }
 
     @ViewBuilder private func zoomStrip(wide: Bool) -> some View {
-        if state.mode == .photo, !state.zoomOptions.isEmpty {
+        if state.mode == .photo, !state.zoomOptions.isEmpty, !state.hardwareZoom.isFullscreen {
             PhotoZoomStrip(camera: camera, wide: wide)
         }
     }
@@ -390,16 +399,23 @@ struct CameraView: View {
         }
     }
 
+    private func takePhoto() {
+        guard running, state.mode == .photo, state.canCapture else { return }
+        guide.revoke()
+        camera.shutter(intent: CaptureIntent(task: guide.task, mode: guide.mode,
+                                             target: guide.tracking ? guide.target : nil,
+                                             enabled: guide.enabled, locked: guide.locked))
+        guide.planner.cancel()
+        intentOpen = false
+    }
+
     private var shutter: some View {
         Button {
             if state.isRecording { camera.stopRecording(); return }
             guard state.canCapture else { return }
+            if state.mode == .photo { takePhoto(); return }
             guide.revoke()
-            if state.mode == .photo {
-                camera.shutter(intent: CaptureIntent(task: guide.task, mode: guide.mode,
-                                                     target: guide.tracking ? guide.target : nil,
-                                                     enabled: guide.enabled, locked: guide.locked))
-            } else { camera.startRecording() }
+            camera.startRecording()
             guide.planner.cancel()
             intentOpen = false
         } label: {

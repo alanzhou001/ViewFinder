@@ -83,11 +83,6 @@ struct ViewfinderFeed: View {
     let grid: Bool
     let diagnostic: Bool
     let select: (CGPoint) -> Void
-    @GestureState private var pinch: Pinch?
-    private struct Pinch {
-        let version: UInt64
-        var scale: Double
-    }
 
     var body: some View {
         let state = camera.state
@@ -146,7 +141,7 @@ struct ViewfinderFeed: View {
                     }
                 }
                 #if DEBUG
-                if guide.viewport == size, let cue = guide.sceneCue(state), pinch == nil {
+                if guide.viewport == size, let cue = guide.sceneCue(state), !state.isZooming {
                     LandscapeHUD(cue: cue, sky: guide.preferSky)
                 }
                 #endif
@@ -157,8 +152,8 @@ struct ViewfinderFeed: View {
                         Capsule().fill(.yellow).frame(width: 58, height: 2).rotationEffect(.degrees(-roll))
                     }.shadow(radius: 2)
                 }
-                if let pinch, let factor = try? state.pinchTarget(by: pinch.scale, configurationID: pinch.version) {
-                    Text("松手应用 " + ZoomSource.label(factor * state.displayZoomFactor / state.zoomFactor))
+                if state.isZooming && !state.hardwareZoom.isFullscreen {
+                    Text(ZoomSource.label(state.displayZoomFactor))
                         .font(.headline.monospacedDigit()).foregroundStyle(.yellow).padding(12)
                         .background(.black.opacity(0.72), in: Capsule())
                 }
@@ -175,20 +170,12 @@ struct ViewfinderFeed: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(12)
                     .accessibilityLabel("预览亮度直方图")
                 }
-            }
-            .contentShape(Rectangle())
-            .simultaneousGesture(MagnifyGesture().updating($pinch) { value, pending, _ in
-                guard camera.state.zoomRange != nil else { return }
-                pending = Pinch(version: pending?.version ?? camera.state.configurationID,
-                                scale: Double(value.magnification))
-            }.onEnded { value in
-                guard let pinch, camera.state.zoomRange != nil else { return }
-                camera.zoom(by: Double(value.magnification), configurationID: pinch.version)
-            })
-            .onTapGesture { point in
-                guard guide.enabled, !guide.locked, guide.frame?.fresh(at: FrameSample.now) == true,
-                      let source = mapping?.source(point) else { return }
-                select(source)
+                PhotoGestures(camera: camera) { point in
+                    guard guide.enabled, !guide.locked, !camera.state.isZooming,
+                          camera.state.canAnalyze, guide.frame?.fresh(at: FrameSample.now) == true,
+                          let source = mapping?.source(point) else { return }
+                    select(source)
+                }
             }
         }.clipped()
         #if DEBUG
