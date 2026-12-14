@@ -1,6 +1,6 @@
 # ViewFinder 工程基线与接入顺序
 
-**当前开发构建**　[0.4.0（7）自然场景拍照引导](B06-photo-assistant.md)通过 201 项模拟器测试和通用 iOS Debug、Release 构建。包括[横屏浮层](B05-landscape-preview.md)、[自然场景核对](A04-natural-scene.md)、[DeepSeek 逐次比较](E06-deepseek.md)和[独立机位预览](PhotoPosition.md)。现场精度待核实。
+**当前开发构建**　[0.4.0（7）自然场景拍照引导](B06-photo-assistant.md)通过 201 项模拟器测试和通用 iOS Debug、Release 构建。已在 18 Pro 原位更新并启动。包括[横屏浮层](B05-landscape-preview.md)、[自然场景核对](A04-natural-scene.md)、[DeepSeek 逐次比较](E06-deepseek.md)和[独立机位预览](PhotoPosition.md)。现场精度待核实。
 
 **上一真机版**　[0.3.0（5）主体点选、内参与二维引导](B04-subject.md)已通过模拟器和未签名构建，并已签名、原位更新至 18 Pro 且启动。[0.2.1（4）](B03-landscape.md)保留上次现场基线。
 
